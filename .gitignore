@@ -1,0 +1,17 @@
+*.o
+*.a
+*.elf
+*.prx
+*.PBP
+PARAM.SFO
+ppa/version.h
+ppa/PPA3xx/
+hp_decoder/build/
+hp_decoder/me_bridge_custom_core.prx
+hp_decoder/libhpdecoder.a
+cooleyesBridge/cooleyesBridge.prx
+cooleyesBridge/cooleyesBridge.S
+cooleyesBridge/src/cooleyesBridge.prx
+dist/
+build/
+release/

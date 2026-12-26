@@ -1,0 +1,277 @@
+/*
+ * PMPlayer Advance HP - WiliMini Media Engine H.264 High Profile playback backend
+ *
+ * Bridges PMPlayer Advance's file browser / playback dispatch to WiliMini's
+ * Media Engine HW-MC H.264 High Profile player (psp_video_play + GeYuvRenderer).
+ */
+#include "hp_play.h"
+
+#include <pspdisplay.h>
+#include <pspgu.h>
+#include <pspkernel.h>
+#include <psppower.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+extern "C" {
+#include "psp_video.h"
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include "common/graphics.h"
+}
+
+#include "ge_yuv_renderer.hpp"
+
+namespace {
+
+int g_hp_bridge_loaded = 0;
+char g_hp_error[256];
+
+inline void* vramAddr(unsigned offset) {
+    return reinterpret_cast<void*>(0x44000000u + offset);
+}
+
+class HpPresenter {
+public:
+    HpPresenter() {
+        std::memset(vramAddr(0), 0, 2 * kFrameBytes);
+    }
+
+    int present(const void* pixels, PspVideoPixelFormat format, const PspVideoStatus* status) {
+        if (!status) return 0;
+        const PspVideoYuvFrame* yuv =
+            (pixels && format == PSP_VIDEO_PIXEL_FORMAT_YUV420P)
+                ? static_cast<const PspVideoYuvFrame*>(pixels)
+                : nullptr;
+        if (yuv && yuv->planes[0] && yuv->planes[1] && yuv->planes[2] &&
+            yuv->width > 1 && yuv->height > 1) {
+            saveYuv(*yuv);
+            haveFrame_ = true;
+        }
+
+        const unsigned drawOffset = page_ * kFrameBytes;
+        sceGuStart(GU_DIRECT, commands_);
+        sceGuOffset(2048 - 240, 2048 - 136);
+        sceGuViewport(2048, 2048, 480, 272);
+        sceGuScissor(0, 0, 480, 272);
+        sceGuEnable(GU_SCISSOR_TEST);
+        sceGuDisable(GU_DEPTH_TEST);
+        sceGuDisable(GU_CULL_FACE);
+        sceGuDisable(GU_ALPHA_TEST);
+        sceGuDrawBuffer(GU_PSM_8888, reinterpret_cast<void*>(drawOffset), 512);
+
+        const PspVideoYuvFrame* drawYuv = yuv ? yuv : (haveSaved_ ? &savedDesc_ : nullptr);
+        if (drawYuv) {
+            yuv_.draw(*drawYuv, 480, 272, 270, 480, 270);
+        } else {
+            fillRect(0, 0, 480, 272, 0xff000000u);
+        }
+
+        // Minimal translucent OSD bar when paused, seeking, or controls are visible.
+        if (status->controls_visible || status->seeking || status->paused || status->buffering) {
+            drawMinimalOsd(*status);
+        }
+
+        sceGuFinish();
+        sceGuSync(0, 0);
+        sceDisplayWaitVblankStart();
+        sceDisplaySetFrameBuf(vramAddr(drawOffset), 512,
+                              PSP_DISPLAY_PIXEL_FORMAT_8888, PSP_DISPLAY_SETBUF_IMMEDIATE);
+        page_ ^= 1u;
+        return 0;
+    }
+
+private:
+    static constexpr unsigned kFrameBytes = 512u * 272u * 4u;
+    alignas(16) unsigned int commands_[16384]{};
+    pspapp::GeYuvRenderer yuv_;
+    unsigned page_ = 0;
+    bool haveFrame_ = false;
+    bool haveSaved_ = false;
+
+    // Small CPU-side snapshot of the last YUV frame for clean pause/OSD redraws.
+    uint8_t* savedBuf_ = nullptr;
+    size_t savedCap_ = 0;
+    PspVideoYuvFrame savedDesc_{};
+
+    void saveYuv(const PspVideoYuvFrame& src) {
+        const int cw = (src.width + 1) / 2;
+        const int ch = (src.height + 1) / 2;
+        const int yStride = (src.width + 15) & ~15;
+        const int cStride = (cw + 15) & ~15;
+        const size_t yBytes = static_cast<size_t>(yStride) * src.height;
+        const size_t cBytes = static_cast<size_t>(cStride) * ch;
+        const size_t need = yBytes + 2 * cBytes + 64;
+        if (need > savedCap_) {
+            delete[] savedBuf_;
+            savedBuf_ = new uint8_t[need];
+            savedCap_ = need;
+        }
+        uint8_t* yDst = savedBuf_;
+        uint8_t* uDst = yDst + yBytes;
+        uint8_t* vDst = uDst + cBytes;
+        for (int y = 0; y < src.height; ++y)
+            std::memcpy(yDst + y * yStride, src.planes[0] + y * src.strides[0], src.width);
+        for (int y = 0; y < ch; ++y) {
+            std::memcpy(uDst + y * cStride, src.planes[1] + y * src.strides[1], cw);
+            std::memcpy(vDst + y * cStride, src.planes[2] + y * src.strides[2], cw);
+        }
+        sceKernelDcacheWritebackRange(savedBuf_, static_cast<unsigned>(yBytes + 2 * cBytes));
+        savedDesc_.planes[0] = yDst;
+        savedDesc_.planes[1] = uDst;
+        savedDesc_.planes[2] = vDst;
+        savedDesc_.strides[0] = yStride;
+        savedDesc_.strides[1] = cStride;
+        savedDesc_.strides[2] = cStride;
+        savedDesc_.width = src.width;
+        savedDesc_.height = src.height;
+        haveSaved_ = true;
+    }
+
+    void fillRect(int x, int y, int w, int h, uint32_t abgr) {
+        if (w <= 0 || h <= 0) return;
+        struct V { uint32_t color; int16_t x, y, z; int16_t pad; };
+        auto* v = static_cast<V*>(sceGuGetMemory(2 * sizeof(V)));
+        v[0] = {abgr, static_cast<int16_t>(x), static_cast<int16_t>(y), 0, 0};
+        v[1] = {abgr, static_cast<int16_t>(x + w), static_cast<int16_t>(y + h), 0, 0};
+        sceGuDisable(GU_TEXTURE_2D);
+        sceGuDrawArray(GU_SPRITES, GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, nullptr, v);
+    }
+
+    void drawMinimalOsd(const PspVideoStatus& st) {
+        sceGuEnable(GU_BLEND);
+        sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+
+        // Bottom translucent scrim + progress track.
+        fillRect(0, 232, 480, 40, 0x99000000u);
+        const int barX = 24, barY = 250, barW = 432, barH = 6;
+        fillRect(barX, barY, barW, barH, 0x55ffffffu);
+        if (st.duration_ms > 0) {
+            const int64_t shown = st.seeking ? st.preview_ms : st.position_ms;
+            const int64_t clamped = std::clamp<int64_t>(shown, 0, st.duration_ms);
+            const int filled = static_cast<int>(barW * clamped / st.duration_ms);
+            if (filled > 0) fillRect(barX, barY, filled, barH, 0xff9972fbu); // WiliMini pink
+            fillRect(barX + filled - 2, barY - 2, 4, barH + 4, 0xffffffffu);
+        }
+
+        // Center pause glyph when paused.
+        if (st.paused) {
+            fillRect(216, 112, 48, 48, 0x88000000u);
+            fillRect(228, 122, 8, 28, 0xffffffffu);
+            fillRect(244, 122, 8, 28, 0xffffffffu);
+        }
+        sceGuDisable(GU_BLEND);
+    }
+
+public:
+    ~HpPresenter() {
+        delete[] savedBuf_;
+    }
+};
+
+int presentBridge(void* opaque, const void* pixels, PspVideoPixelFormat format,
+                  const PspVideoStatus* status) {
+    return static_cast<HpPresenter*>(opaque)->present(pixels, format, status);
+}
+
+} // namespace
+
+extern "C" {
+
+void hp_set_bridge_loaded(int loaded) {
+    g_hp_bridge_loaded = loaded ? 1 : 0;
+}
+
+int hp_decoder_available(void) {
+    return g_hp_bridge_loaded;
+}
+
+int hp_file_needs_high_profile(const char* path) {
+    if (!path || !path[0]) return 0;
+    AVFormatContext* fmt = nullptr;
+    if (avformat_open_input(&fmt, path, nullptr, nullptr) < 0) {
+        return 0;
+    }
+    int needsHp = 0;
+    if (avformat_find_stream_info(fmt, nullptr) >= 0) {
+        for (unsigned i = 0; i < fmt->nb_streams; ++i) {
+            const AVCodecParameters* par = fmt->streams[i]->codecpar;
+            if (par->codec_type != AVMEDIA_TYPE_VIDEO) continue;
+            if (par->codec_id == AV_CODEC_ID_H264) {
+                if (par->profile >= FF_PROFILE_H264_HIGH) {
+                    needsHp = 1;
+                } else if (par->extradata && par->extradata_size >= 2 &&
+                           par->extradata[0] == 1 && par->extradata[1] >= 100) {
+                    needsHp = 1;
+                }
+            }
+            break;
+        }
+    }
+    avformat_close_input(&fmt);
+    return needsHp;
+}
+
+char* hp_play(struct movie_file_struct* movie,
+              int usePos,
+              int pspType,
+              int tvAspectRatio,
+              int left,
+              int top,
+              int right,
+              int bottom,
+              int videoMode) {
+    (void)usePos;
+    (void)tvAspectRatio;
+    (void)left;
+    (void)top;
+    (void)right;
+    (void)bottom;
+    (void)videoMode;
+
+    if (!movie || !movie->movie_file[0]) {
+        std::snprintf(g_hp_error, sizeof(g_hp_error), "hp_play: empty movie path");
+        return g_hp_error;
+    }
+    if (!g_hp_bridge_loaded) {
+        std::snprintf(g_hp_error, sizeof(g_hp_error), "hp_play: me_bridge_custom_core.prx not loaded");
+        return g_hp_error;
+    }
+
+    HpPresenter presenter;
+    PspVideoPresenter callbacks{};
+    callbacks.opaque = &presenter;
+    callbacks.present = presentBridge;
+
+    PspVideoOptions opts{};
+    opts.path = movie->movie_file;
+    opts.buffer_frames = (pspType >= 1) ? 8 : 4;
+    opts.backend = PSP_VIDEO_BACKEND_NATIVE_ME;
+    opts.cancel_button = PSP_VIDEO_CANCEL_CIRCLE;
+    opts.presenter = &callbacks;
+
+    PspVideoResult res{};
+    const int rc = psp_video_play(&opts, &res);
+
+    // Restore PPA's graphics context before returning to the file browser.
+    initGraphics(pspType, videoMode);
+
+    if (res.cleanup_error < 0) {
+        std::snprintf(g_hp_error, sizeof(g_hp_error),
+                      "hp_play: ME cleanup failed (%d), reboot PSP", res.cleanup_error);
+        return g_hp_error;
+    }
+    if (rc < 0 && !res.cancelled) {
+        std::snprintf(g_hp_error, sizeof(g_hp_error),
+                      "hp_play: decode failed (%d) at stage %s",
+                      res.error ? res.error : rc,
+                      psp_video_stage_name(res.error_stage));
+        return g_hp_error;
+    }
+    return nullptr;
+}
+
+} // extern "C"
