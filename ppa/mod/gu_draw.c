@@ -26,6 +26,7 @@ gu routines
 
 
 #include "gu_draw.h"
+#include "common/framebuffer.h"
 
 char info_string[512];
 int info_count;
@@ -109,7 +110,7 @@ void pmp_gu_start_psplcd()
 	p_pmp_gu_draw = pmp_gu_draw_psplcd;
 
 	pmp_gu_draw_buffer  = (void *) (0x04000000);
-	pmp_gu_rgb_buffer  = (void*)0x0b000000;
+	pmp_gu_rgb_buffer  = getSlimFrameBufferBase();
 	memset(pmp_gu_rgb_buffer, 0, 4 * 768 * 480);
 //	pmp_gu_rgb_buffer = static_rgb_buffer;
 //	memset(pmp_gu_rgb_buffer, 0, 4 * 1024 * 480);	
@@ -121,7 +122,7 @@ void pmp_gu_start_tvout_interlace()
 	p_pmp_gu_draw = pmp_gu_draw_tvout_interlace;
 
 	pmp_gu_draw_buffer  = (void *) (0x04000000);
-	pmp_gu_rgb_buffer  = (void*)0x0b000000;
+	pmp_gu_rgb_buffer  = getSlimFrameBufferBase();
 	memset(pmp_gu_rgb_buffer, 0, 4 * 768 * 480);
 //	pmp_gu_rgb_buffer = static_rgb_buffer;
 //	memset(pmp_gu_rgb_buffer, 0, 4 * 1024 * 480);
@@ -133,7 +134,7 @@ void pmp_gu_start_tvout_progressive()
 	p_pmp_gu_draw = pmp_gu_draw_tvout_progressive;
 
 	pmp_gu_draw_buffer  = (void *) (0x04000000);
-	pmp_gu_rgb_buffer  = (void*)0x0b000000;
+	pmp_gu_rgb_buffer  = getSlimFrameBufferBase();
 	memset(pmp_gu_rgb_buffer, 0, 4 * 768 * 480);
 //	pmp_gu_rgb_buffer = static_rgb_buffer;
 //	memset(pmp_gu_rgb_buffer, 0, 4 * 1024 * 480);

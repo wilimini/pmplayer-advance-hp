@@ -15,6 +15,7 @@ void hp_set_bridge_loaded(int loaded);
 
 /* Returns non-zero if the Media Engine High Profile bridge is loaded and ready. */
 int hp_decoder_available(void);
+int hp_me_taken_over(void);
 
 /* Fast probe: returns non-zero if the file's primary video stream uses H.264
  * High Profile (profile_idc >= 100) or otherwise requires the ME HP decoder. */

@@ -25,6 +25,7 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include "common/graphics.h"
+#include "me_boot_start.h"
 }
 
 #include "ge_yuv_renderer.hpp"
@@ -32,6 +33,7 @@ extern "C" {
 namespace {
 
 int g_hp_bridge_loaded = 0;
+int g_hp_me_taken_over = 0;
 char g_hp_error[256];
 
 inline void* vramAddr(unsigned offset) {
@@ -187,6 +189,10 @@ int hp_decoder_available(void) {
     return g_hp_bridge_loaded;
 }
 
+int hp_me_taken_over(void) {
+    return g_hp_me_taken_over;
+}
+
 int hp_file_needs_high_profile(const char* path) {
     if (!path || !path[0]) return 0;
     AVFormatContext* fmt = nullptr;
@@ -268,8 +274,12 @@ char* hp_play(struct movie_file_struct* movie,
     opts.cancel_button = PSP_VIDEO_CANCEL_CIRCLE;
     opts.presenter = &callbacks;
 
+    g_hp_me_taken_over = 1;
     PspVideoResult res{};
     const int rc = psp_video_play(&opts, &res);
+
+    // Custom Core replaced Sony's ME firmware; force legacy decoders to re-boot Sony ME next time.
+    me_boot_invalidate();
 
     // Restore PPA's graphics context before returning to the file browser.
     initGraphics(pspType, videoMode);

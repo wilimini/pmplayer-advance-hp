@@ -28,6 +28,7 @@ extern "C" {
 #endif
 
 int me_boot_start(int meBooterType);
+void me_boot_invalidate(void);
 
 #ifdef __cplusplus
 }

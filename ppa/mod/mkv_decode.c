@@ -19,6 +19,7 @@
  *
  */
 #include "mkv_decode.h"
+#include "common/framebuffer.h"
 #include "me_boot_start.h"
 #include "audio_util.h"
 #include "psp1k_frame_buffer.h"
@@ -185,9 +186,10 @@ char *mkv_decode_open(struct mkv_decode_struct *p, char *s, int pspType, int tvA
 		p->number_of_frame_buffers = 8;
 		p->video_frame_size = 1572864;
 		
+		unsigned char* slimBase = (unsigned char*)getSlimFrameBufferBase();
 		i = 0;
 		for (; i < p->number_of_frame_buffers; i++) {
-			p->video_frame_buffers[i] = (void*)(0x0b000000 + (i+1)*p->video_frame_size);
+			p->video_frame_buffers[i] = (void*)(slimBase + (i+1)*p->video_frame_size);
 			//p->video_frame_buffers[i] = (void*)(0x0a000000 + i*p->video_frame_size);
 			memset(p->video_frame_buffers[i], 0, p->video_frame_size);
 		}
