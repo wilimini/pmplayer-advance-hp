@@ -1120,10 +1120,12 @@ void PmpAvcPlayer::getCurrentMp4FilmInformation() {
 				continue;
 			if ( track->width < 1 || track->height < 1 )
 				continue;
-			if ( track->width > 720 || track->height > 480 )
+			const int maxW = hp_decoder_available() ? 1280 : 720;
+			const int maxH = hp_decoder_available() ? 720 : 480;
+			if ( track->width > maxW || track->height > maxH )
 				continue;
 			if ( track->video_type == 0x61766331 /*avc1*/) {
-				if ( track->avc_profile==0x42 && (track->width > 480 || track->height > 272) )
+				if ( !hp_decoder_available() && track->avc_profile==0x42 && (track->width > 480 || track->height > 272) )
 					continue;
 			}
 			else {
@@ -1220,13 +1222,15 @@ void PmpAvcPlayer::getCurrentMkvFilmInformation() {
 				continue;
 			if ( track->width < 1 || track->height < 1 )
 				continue;
-			if ( track->width > 720 || track->height > 480 )
+			const int maxW = hp_decoder_available() ? 1280 : 720;
+			const int maxH = hp_decoder_available() ? 720 : 480;
+			if ( track->width > maxW || track->height > maxH )
 				continue;
 			if ( track->video_type == 0x61766331 /*avc1*/) {
 				if ( track->private_size < 2 )
 					continue;
 				uint8_t avc_profile = track->private_data[1];
-				if ( avc_profile==0x42 && (track->width > 480 || track->height > 272) )
+				if ( !hp_decoder_available() && avc_profile==0x42 && (track->width > 480 || track->height > 272) )
 					continue;
 			}
 			else {
