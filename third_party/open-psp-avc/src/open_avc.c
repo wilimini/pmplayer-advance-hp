@@ -1,4 +1,3 @@
-#include <string.h>
 #include "open_avc.h"
 #include "avc_asic.h"
 #include "avc_internal.h"
@@ -17,6 +16,31 @@ static void avc_me_delay(unsigned n)
     for (volatile unsigned i = 0; i < n; ++i) {
         __asm__ volatile("nop");
     }
+}
+
+/*
+ * Per-AU clock/bus enable and soft-reset pulse (matches me_t2img.img
+ * 0x88300764..0x883008e8 and 0x88300948..0x88300994):
+ * clears the extra prefetched MB header queued before EOS so the next AU starts clean.
+ */
+static void avc_hw_frame_begin(void)
+{
+    *(volatile uint32_t *)0xbc100050u |= 0x80u;
+    *(volatile uint32_t *)0xbc100054u |= 0x02u;
+    __asm__ volatile("sync" ::: "memory");
+}
+
+static void avc_hw_frame_end(void)
+{
+    AVC_WR(0x0000, 1u);
+    *(volatile uint32_t *)0xbc100050u |= 0x80u;
+    *(volatile uint32_t *)0xbc100054u |= 0x02u;
+    __asm__ volatile("sync" ::: "memory");
+    *(volatile uint32_t *)0xbc100050u &= ~0x80u;
+    *(volatile uint32_t *)0xbc100054u &= ~0x02u;
+    __asm__ volatile("sync" ::: "memory");
+    avc_me_delay(100);
+    AVC_WR0(0x0000);
 }
 
 void open_avc_hw_reset(void)
@@ -145,6 +169,9 @@ int open_avc_decode_au(OpenAvcCtx *ctx, uint32_t au_phys, uint32_t au_size,
     if ((au_phys & 0x1ffu) != 0u) return -6; /* must be 512-byte aligned */
 
     ctx->error = 0;
+    int ret = 0;
+
+    avc_hw_frame_begin();
 
     /* Update 4 MiB DMA window if AU is in a different 4 MiB bank */
     uint32_t win = au_phys & ~0x3fffffu;
@@ -154,7 +181,8 @@ int open_avc_decode_au(OpenAvcCtx *ctx, uint32_t au_phys, uint32_t au_size,
     avc_bs_set_window_and_mode(ctx->dma_window_phys, ctx->edram_mode);
 
     if (avc_bs_dma_start(ctx, au_phys, au_size) < 0) {
-        return -2;
+        ret = -2;
+        goto done;
     }
 
     int pic_started = 0;
@@ -167,10 +195,10 @@ int open_avc_decode_au(OpenAvcCtx *ctx, uint32_t au_phys, uint32_t au_size,
         uint32_t ntype = nal & 0x1fu;
         switch (ntype) {
         case 7: /* SPS */
-            if (avc_parse_sps(ctx) < 0) return -3;
+            if (avc_parse_sps(ctx) < 0) { ret = -3; goto done; }
             break;
         case 8: /* PPS */
-            if (avc_parse_pps(ctx) < 0) return -4;
+            if (avc_parse_pps(ctx) < 0) { ret = -4; goto done; }
             break;
         case 6: /* SEI */
             avc_parse_sei_skip(ctx);
@@ -179,20 +207,24 @@ int open_avc_decode_au(OpenAvcCtx *ctx, uint32_t au_phys, uint32_t au_size,
         case 1: /* Non-IDR slice */
             if (!ctx->sps.valid || !ctx->pps.valid) {
                 avc_set_error(ctx, AVC_ERR_SYNTAX_ERR);
-                return -5;
+                ret = -5;
+                goto done;
             }
             if (avc_parse_slice_header(ctx, nal) < 0) {
-                return -7;
+                ret = -7;
+                goto done;
             }
             if (!pic_started) {
                 if (avc_dpb_begin_picture(ctx) < 0) {
-                    return -8;
+                    ret = -8;
+                    goto done;
                 }
                 pic_started = 1;
             }
             avc_dpb_build_ref_lists(ctx);
             if (avc_hw_decode_slice(ctx, (ctx->sh.first_mb_in_slice == 0), &pic_done) < 0) {
-                return -9;
+                ret = -9;
+                goto done;
             }
             break;
         default:
@@ -202,10 +234,15 @@ int open_avc_decode_au(OpenAvcCtx *ctx, uint32_t au_phys, uint32_t au_size,
     }
 
     if (ctx->error != 0 || !pic_done) {
-        return -10;
+        ret = -10;
+        goto done;
     }
 
-    return avc_dpb_finish_picture(ctx, out_frame);
+    ret = avc_dpb_finish_picture(ctx, out_frame);
+
+done:
+    avc_hw_frame_end();
+    return ret;
 }
 
 int open_avc_flush(OpenAvcCtx *ctx, OpenAvcFrame *out_frame)

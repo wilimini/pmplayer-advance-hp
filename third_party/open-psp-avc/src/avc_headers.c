@@ -1,4 +1,3 @@
-#include <string.h>
 #include "open_avc.h"
 #include "avc_asic.h"
 #include "avc_internal.h"
@@ -230,6 +229,9 @@ int avc_parse_slice_header(OpenAvcCtx *ctx, uint32_t nal_header)
         sh->field_pic_flag = (uint8_t)avc_bs_u(ctx, 1);
         if (sh->field_pic_flag) {
             sh->bottom_field_flag = (uint8_t)avc_bs_u(ctx, 1);
+            avc_bs_header_end();
+            avc_set_error(ctx, AVC_ERR_SYNTAX_ERR);
+            return -1; /* Interlaced field slices not supported */
         }
     }
     if (sh->nal_unit_type == 5u) {
@@ -334,6 +336,13 @@ int avc_parse_slice_header(OpenAvcCtx *ctx, uint32_t nal_header)
         sh->cabac_init_idc = (uint8_t)avc_bs_ue(ctx);
     }
     sh->slice_qp_delta = (int8_t)avc_bs_se(ctx);
+    if (sh->raw_slice_type == 3u || sh->raw_slice_type == 8u) {
+        (void)avc_bs_u(ctx, 1); /* sp_for_switch_flag */
+    }
+    if (sh->raw_slice_type == 3u || sh->raw_slice_type == 4u ||
+        sh->raw_slice_type == 8u || sh->raw_slice_type == 9u) {
+        (void)avc_bs_se(ctx); /* slice_qs_delta */
+    }
 
     if (p->deblocking_filter_control_present_flag) {
         sh->disable_deblocking_filter_idc = (uint8_t)avc_bs_ue(ctx);
@@ -345,7 +354,12 @@ int avc_parse_slice_header(OpenAvcCtx *ctx, uint32_t nal_header)
     avc_bs_header_end();
 
     int32_t qp = 26 + (int32_t)p->pic_init_qp_minus26 + (int32_t)sh->slice_qp_delta;
-    if (ctx->error != 0 || qp < 0 || qp > 51 || sh->disable_deblocking_filter_idc > 2u) {
+    if (ctx->error != 0 || qp < 0 || qp > 51 ||
+        sh->disable_deblocking_filter_idc > 2u ||
+        sh->num_ref_idx_l0_active_minus1 >= 8u ||
+        sh->num_ref_idx_l1_active_minus1 >= 8u ||
+        sh->slice_alpha_c0_offset_div2 < -6 || sh->slice_alpha_c0_offset_div2 > 6 ||
+        sh->slice_beta_offset_div2 < -6 || sh->slice_beta_offset_div2 > 6) {
         avc_set_error(ctx, AVC_ERR_SYNTAX_ERR);
         return -1;
     }

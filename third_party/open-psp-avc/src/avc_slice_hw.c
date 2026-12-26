@@ -1,4 +1,3 @@
-#include <string.h>
 #include "open_avc.h"
 #include "avc_asic.h"
 #include "avc_internal.h"
@@ -124,47 +123,7 @@ static void clear_cabac_ctx(AvcMbRec *m)
     }
 }
 
-typedef struct SliceRunState {
-    uint16_t mb_w;
-    uint16_t mb_h;
-    uint16_t ring_stride;
-    uint16_t total_mbs;
-    uint16_t hdr_cnt;
-    uint16_t recon_cnt;
-    uint16_t hdr_x, hdr_y;
-    uint16_t recon_x, recon_y;
-    uint32_t ring_idx;
-    uint32_t edge_flags;     /* 0x0430 bits 16..23 */
-    uint32_t mv_edge_flags;  /* 0x0506 */
-    uint32_t intra_prev0;    /* 0x0307 -> 0x0582 */
-    uint32_t intra_prev1;    /* 0x0308 -> 0x0583 */
-    uint8_t  cur_qp;
-    uint8_t  slice_type;     /* 0=P, 1=B, 2=I */
-    uint8_t  is_cabac;
-    uint8_t  constrained_intra;
-    uint8_t  col_is_short_term;
-    uint32_t *col_mv;
-    uint32_t *col_info;
-
-    /* Header stage neighbor pointers */
-    AvcMbRec *hdr_cur;
-    AvcMbRec *hdr_nb_l;
-    AvcMbRec *hdr_nb_t;
-    AvcMbRec *hdr_prev;
-    AvcMbRec *hdr_left_src;
-    AvcMbRec *hdr_left_dst;
-
-    /* Recon stage neighbor pointers */
-    AvcMbRec *rec_cur;
-    AvcMbRec *rec_nb_l;
-    AvcMbRec *rec_nb_t;
-    AvcMbRec *rec_nb_tr;
-    AvcMbRec *rec_nb_tl;
-    AvcMbRec *rec_left_src;
-    AvcMbRec *rec_left_dst;
-} SliceRunState;
-
-static void linebuf_init_pic(OpenAvcCtx *ctx, SliceRunState *st)
+static void linebuf_init_pic(OpenAvcCtx *ctx, AvcSliceRunState *st)
 {
     uint32_t cnt = st->ring_stride;
     for (uint32_t i = 0; i < cnt; i++) {
@@ -201,7 +160,31 @@ static void linebuf_init_pic(OpenAvcCtx *ctx, SliceRunState *st)
     st->rec_left_dst = &ctx->mb_left[1];
 }
 
-static void mb_header_begin(OpenAvcCtx *ctx, SliceRunState *st)
+/*
+ * Reset slice prediction context while preserving QP, intra/PCM flags, CBF and MVs
+ * for cross-slice in-loop deblocking (matches me_t2img.img 0x8836b160..0x8836b2a0).
+ */
+static void linebuf_reset_rec(AvcMbRec *m)
+{
+    m->info        = ((m->info | 0x100u) & 0xfc030102u);
+    m->sub_mb_type = 0;
+    m->intra_modes = 0;
+    m->word2       = 0;
+    clear_cabac_ctx(m);
+}
+
+static void linebuf_reset_slice(OpenAvcCtx *ctx, AvcSliceRunState *st)
+{
+    uint32_t cnt = st->ring_stride;
+    for (uint32_t i = 0; i < cnt; i++) {
+        linebuf_reset_rec(&ctx->mb_ring[i]);
+    }
+    linebuf_reset_rec(&ctx->mb_left[0]);
+    linebuf_reset_rec(&ctx->mb_left[1]);
+    linebuf_reset_rec(&ctx->mb_dummy);
+}
+
+static void mb_header_begin(OpenAvcCtx *ctx, AvcSliceRunState *st)
 {
     wait_reg_0300(ctx);
     if (!st->is_cabac) {
@@ -248,7 +231,7 @@ static void mb_header_begin(OpenAvcCtx *ctx, SliceRunState *st)
     AVC_WR0(0x032f);
 }
 
-static void mb_residual_begin(OpenAvcCtx *ctx, SliceRunState *st)
+static void mb_residual_begin(OpenAvcCtx *ctx, AvcSliceRunState *st)
 {
     if (!st->is_cabac) {
         wait_reg_033e(ctx);
@@ -270,7 +253,7 @@ static void mb_residual_begin(OpenAvcCtx *ctx, SliceRunState *st)
     }
 }
 
-static uint32_t mb_header_read(OpenAvcCtx *ctx, SliceRunState *st)
+static uint32_t mb_header_read(OpenAvcCtx *ctx, AvcSliceRunState *st)
 {
     AvcMbRec *cur = st->hdr_cur;
     wait_reg_0301(ctx);
@@ -329,7 +312,7 @@ static uint32_t mb_header_read(OpenAvcCtx *ctx, SliceRunState *st)
     return skip;
 }
 
-static void rotate_hdr_ptrs(OpenAvcCtx *ctx, SliceRunState *st)
+static void rotate_hdr_ptrs(OpenAvcCtx *ctx, AvcSliceRunState *st)
 {
     uint32_t stride = st->ring_stride;
     uint32_t prev = st->ring_idx;
@@ -346,7 +329,7 @@ static void rotate_hdr_ptrs(OpenAvcCtx *ctx, SliceRunState *st)
     st->hdr_cur      = &ctx->mb_ring[cur];
 }
 
-static void rotate_recon_ptrs(OpenAvcCtx *ctx, SliceRunState *st)
+static void rotate_recon_ptrs(OpenAvcCtx *ctx, AvcSliceRunState *st)
 {
     uint32_t stride = st->ring_stride;
     uint32_t idx = st->ring_idx;
@@ -364,7 +347,7 @@ static void rotate_recon_ptrs(OpenAvcCtx *ctx, SliceRunState *st)
     st->rec_left_src = st->hdr_left_src;
 }
 
-static void write_mb_info_regs(OpenAvcCtx *ctx, SliceRunState *st)
+static void write_mb_info_regs(OpenAvcCtx *ctx, AvcSliceRunState *st)
 {
     wait_reg_0400(ctx);
     AvcMbRec *cur = st->rec_cur;
@@ -388,7 +371,7 @@ static void write_mb_info_regs(OpenAvcCtx *ctx, SliceRunState *st)
     AVC_WR0(0x0434); /* progressive */
 }
 
-static void write_chroma_pred(SliceRunState *st, uint32_t avail_l, uint32_t avail_t)
+static void write_chroma_pred(AvcSliceRunState *st, uint32_t avail_l, uint32_t avail_t)
 {
     uint32_t mode = (st->rec_cur->info >> 24) & 3u;
     if (mode == 0u) {
@@ -397,7 +380,7 @@ static void write_chroma_pred(SliceRunState *st, uint32_t avail_l, uint32_t avai
     AVC_WR(0x0438, mode);
 }
 
-static uint32_t intra_nb_avail(SliceRunState *st, const AvcMbRec *nb)
+static uint32_t intra_nb_avail(AvcSliceRunState *st, const AvcMbRec *nb)
 {
     if (nb->info & 0x100u) return 0u;
     return st->constrained_intra ? ((nb->info >> 16) & 1u) : 1u;
@@ -425,7 +408,7 @@ static void load_col_mv_scaled(const uint32_t *col_mv, uint32_t idx,
     *out_l1 = l1;
 }
 
-static void mb_mv_and_mc_setup(OpenAvcCtx *ctx, SliceRunState *st)
+static void mb_mv_and_mc_setup(OpenAvcCtx *ctx, AvcSliceRunState *st)
 {
     AvcMbRec *cur = st->rec_cur;
     uint32_t mb_type = (cur->info >> 2) & 0x3fu;
@@ -448,10 +431,27 @@ static void mb_mv_and_mc_setup(OpenAvcCtx *ctx, SliceRunState *st)
         uint32_t iidx = mb_type - intra_thresh;
         if (iidx > 25u) iidx = 0;
         intra_tbl_val = k_intra_mb_tbl[iidx];
-        r431 = (uint32_t)intra_tbl_val | 2u;
+        /* Low byte only (0x0431 = 0x02 for I_4x4/I_PCM, 0x06 for all I_16x16 modes) */
+        r431 = (uint32_t)(intra_tbl_val & 0xffu) | 2u;
         if (iidx == 25u) {
             r431 |= 0x10000u; /* I_PCM */
             cur->info |= 0x20000u;
+        }
+    }
+
+    /* Multi-slice boundary edge flags (matches me_t2img.img 0x8836c850..0x8836c8b8) */
+    if (st->is_multi_slice) {
+        if (st->rec_nb_l->info & 0x100u) {
+            st->edge_flags |= 0x00400000u;
+        } else {
+            st->edge_flags &= ~0x00400000u;
+        }
+        if (st->rec_nb_t->info & 0x100u) {
+            st->edge_flags    |= 0x00800000u;
+            st->mv_edge_flags |= 0x00110000u;
+        } else {
+            st->edge_flags    &= ~0x00800000u;
+            st->mv_edge_flags &= 0xffeeffffu;
         }
     }
 
@@ -565,11 +565,14 @@ static void mb_mv_and_mc_setup(OpenAvcCtx *ctx, SliceRunState *st)
                 dir_mask |= (0x11u << q);
             }
         } else if (st->col_is_short_term) {
-            /* Spatial direct zero-MV mask */
+            /* Spatial direct zero-MV mask (matches me_t2img.img 0x8836d4c0..0x8836d504) */
             uint32_t m0 = st->col_info[cidx * 2u + 1u] & 0xffffu;
-            zero_mv_mask = ctx->sps.direct_8x8_inference_flag
-                ? (uint16_t)(((m0 & 0x33u) | ((m0 & 0xcc00u) >> 2)) * 5u)
-                : (uint16_t)m0;
+            if (ctx->sps.direct_8x8_inference_flag) {
+                uint32_t v = (m0 & 0x33u) | ((m0 & 0xcc00u) >> 2);
+                zero_mv_mask = (uint16_t)(v | (v << 2));
+            } else {
+                zero_mv_mask = (uint16_t)m0;
+            }
         }
     }
 
@@ -733,7 +736,7 @@ static void mb_mv_and_mc_setup(OpenAvcCtx *ctx, SliceRunState *st)
     AVC_WR(0x0431, r431);
 }
 
-static int mb_issue_recon(OpenAvcCtx *ctx, SliceRunState *st)
+static int mb_issue_recon(OpenAvcCtx *ctx, AvcSliceRunState *st)
 {
     AvcMbRec *cur = st->rec_cur;
     uint32_t cbf = ((st->rec_nb_l->cbf1 & 0xfu) << 16) |
@@ -764,25 +767,52 @@ static int mb_issue_recon(OpenAvcCtx *ctx, SliceRunState *st)
     return eos;
 }
 
-static void advance_recon_pos(SliceRunState *st)
+static void advance_recon_pos(AvcSliceRunState *st)
 {
     uint32_t x = st->hdr_x;
     uint32_t y = st->hdr_y;
     st->recon_x = (uint16_t)x;
     st->recon_y = (uint16_t)y;
 
-    uint32_t fbase = st->edge_flags;
     uint32_t is_last_row = (y == (uint32_t)st->mb_h - 1u);
+    uint32_t is_last_col = (x == (uint32_t)st->mb_w - 1u);
 
-    if (x == 0) {
-        fbase = (fbase & 0xff6effffu) | (is_last_row ? 0x00660000u : 0x00440000u);
+    if (st->is_multi_slice) {
+        /* Matches me_t2img.img 0x8836bb24..0x8836bbb4 */
+        uint32_t ef = st->edge_flags;
+        uint32_t mf = st->mv_edge_flags;
+        if (x == 0) {
+            ef = (ef & 0xffeeffffu) | 0x00040000u;
+            mf = (mf & 0xffeeffffu) | 0x00040000u;
+            if (is_last_row) {
+                ef |= 0x00220000u;
+                mf |= 0x00220000u;
+            }
+        } else {
+            ef &= ~0x00040000u;
+            mf &= ~0x00040000u;
+        }
+        if (is_last_col) {
+            ef |= 0x00080000u;
+            mf |= 0x00080000u;
+        } else {
+            ef &= ~0x00080000u;
+            mf &= ~0x00080000u;
+        }
+        st->edge_flags    = ef;
+        st->mv_edge_flags = mf;
     } else {
-        fbase &= 0xffbbffffu;
+        /* Matches me_t2img.img 0x8836bbb8..0x8836bc24 */
+        uint32_t ef = st->edge_flags;
+        if (x == 0) {
+            ef = (ef & 0xff6effffu) | (is_last_row ? 0x00660000u : 0x00440000u);
+        } else {
+            ef &= 0xffbbffffu;
+        }
+        ef = is_last_col ? (ef | 0x00080000u) : (ef & ~0x00080000u);
+        st->edge_flags    = ef;
+        st->mv_edge_flags = ef;
     }
-    fbase = (x == (uint32_t)st->mb_w - 1u) ? (fbase | 0x00080000u) : (fbase & 0xfff7ffffu);
-
-    st->edge_flags    = fbase;
-    st->mv_edge_flags = fbase;
     st->recon_cnt++;
 }
 
@@ -791,45 +821,52 @@ int avc_hw_decode_slice(OpenAvcCtx *ctx, int is_first_slice, int *pic_done)
     const AvcSps *sps = &ctx->sps;
     const AvcPps *pps = &ctx->pps;
     const AvcSliceHdr *sh = &ctx->sh;
+    AvcSliceRunState *st = &ctx->slice_st;
 
     ctx->error = 0;
-    SliceRunState st;
-    avc_memzero(&st, sizeof(st));
-    st.mb_w        = (uint16_t)sps->pic_width_in_mbs;
-    st.mb_h        = (uint16_t)sps->pic_height_in_mbs;
-    st.ring_stride = (uint16_t)(st.mb_w + 2u);
-    st.total_mbs   = (uint16_t)(st.mb_w * st.mb_h);
-    st.slice_type  = sh->slice_type;
-    st.is_cabac    = pps->entropy_coding_mode_flag;
-    st.constrained_intra = pps->constrained_intra_pred_flag;
-    st.cur_qp      = (uint8_t)(26 + (int32_t)pps->pic_init_qp_minus26 + (int32_t)sh->slice_qp_delta);
-    st.edge_flags  = 0x00d50000u;
-    if (st.mb_w == 1u) st.edge_flags |= 0x00080000u;
-    if (st.mb_h == 1u) st.edge_flags |= 0x00220000u;
-    st.mv_edge_flags = 0x00150000u;
-
-    /* Colocated L1[0] picture for B-slices */
-    if (st.slice_type == AVC_SLICE_B && ctx->ref_l1_cnt > 0 && ctx->ref_l1[0] >= 0) {
-        AvcDpbSlot *col = &ctx->dpb[ctx->ref_l1[0]];
-        st.col_is_short_term = (col->is_ref == 1) ? 1 : 0;
-        st.col_mv   = col->col_mv;
-        st.col_info = col->col_info;
-    }
 
     if (is_first_slice) {
+        avc_memzero(st, sizeof(*st));
+        st->mb_w        = (uint16_t)sps->pic_width_in_mbs;
+        st->mb_h        = (uint16_t)sps->pic_height_in_mbs;
+        st->ring_stride = (uint16_t)(st->mb_w + 2u);
+        st->total_mbs   = (uint16_t)(st->mb_w * st->mb_h);
+        st->edge_flags  = 0x00150000u;
+        if (st->mb_w == 1u) st->edge_flags |= 0x00080000u;
+        if (st->mb_h == 1u) st->edge_flags |= 0x00220000u;
+        linebuf_init_pic(ctx, st);
         avc_edram_program_dpb_regs(ctx, (uint32_t)ctx->cur_slot);
+    }
+
+    st->slice_type        = sh->slice_type;
+    st->is_cabac          = pps->entropy_coding_mode_flag;
+    st->constrained_intra = pps->constrained_intra_pred_flag;
+    st->cur_qp            = (uint8_t)(26 + (int32_t)pps->pic_init_qp_minus26 + (int32_t)sh->slice_qp_delta);
+    st->is_multi_slice    = is_first_slice ? 0u : 1u;
+    st->edge_flags       |= 0x00c00000u;
+    st->mv_edge_flags     = 0x00150000u;
+    st->col_is_short_term = 0;
+    st->col_mv            = NULL;
+    st->col_info          = NULL;
+
+    /* Colocated L1[0] picture for B-slices */
+    if (st->slice_type == AVC_SLICE_B && ctx->ref_l1_cnt > 0 && ctx->ref_l1[0] >= 0) {
+        AvcDpbSlot *col = &ctx->dpb[ctx->ref_l1[0]];
+        st->col_is_short_term = (col->is_ref == 1) ? 1 : 0;
+        st->col_mv   = col->col_mv;
+        st->col_info = col->col_info;
     }
 
     /* Bank 4 slice registers */
     uint32_t r401 = ((uint32_t)sh->luma_log2_weight_denom << 4) |
                     ((uint32_t)sh->chroma_log2_weight_denom << 8) |
                     (((uint32_t)(uint8_t)pps->chroma_qp_index_offset & 0x1fu) << 16);
-    if (pps->weighted_bipred_idc == 2u && st.slice_type == AVC_SLICE_B) {
+    if (pps->weighted_bipred_idc == 2u && st->slice_type == AVC_SLICE_B) {
         r401 = (r401 & 0xfffff00fu) | 0x01000550u;
     }
 
     wait_reg_0400(ctx);
-    AVC_WR(0x0400, (uint32_t)st.mb_w | ((uint32_t)st.mb_h << 8));
+    AVC_WR(0x0400, (uint32_t)st->mb_w | ((uint32_t)st->mb_h << 8));
     AVC_WR(0x0401, r401);
     AVC_WR(0x0402, (((uint32_t)(uint8_t)sh->slice_beta_offset_div2 & 0xfu) << 8) |
                    (((uint32_t)(uint8_t)sh->slice_alpha_c0_offset_div2 & 0xfu) << 3) |
@@ -841,19 +878,19 @@ int avc_hw_decode_slice(OpenAvcCtx *ctx, int is_first_slice, int *pic_done)
         AVC_WR(0x0550, ctx->hw_ref_codes[i]);
         AVC_WR(0x0551, ctx->hw_ref_codes[8 + i]);
     }
-    AVC_WR(0x0501, st.slice_type);
+    AVC_WR(0x0501, st->slice_type);
     AVC_WR0(0x0500); /* progressive */
 
     /* Switch Bank 3 to CABAC (2) or CAVLC (3) slice data mode */
-    avc_bs_set_mode(ctx, st.is_cabac ? AVC_BS_MODE_CABAC : AVC_BS_MODE_CAVLC);
+    avc_bs_set_mode(ctx, st->is_cabac ? AVC_BS_MODE_CABAC : AVC_BS_MODE_CAVLC);
 
     wait_reg_0300(ctx);
     AVC_WR0(0x0304);
     AVC_WR0(0x0305);
     AVC_WR(0x0300, (((uint32_t)sh->num_ref_idx_l1_active_minus1 & 0x1fu) << 5) |
                    ((uint32_t)sh->num_ref_idx_l0_active_minus1 & 0x1fu));
-    AVC_WR(0x0301, (uint32_t)st.slice_type |
-                   (((uint32_t)st.cur_qp & 0x7fu) << 8) |
+    AVC_WR(0x0301, (uint32_t)st->slice_type |
+                   (((uint32_t)st->cur_qp & 0x7fu) << 8) |
                    (((uint32_t)sh->cabac_init_idc & 3u) << 16));
     AVC_WR0(0x0303); /* progressive */
 
@@ -870,52 +907,53 @@ int avc_hw_decode_slice(OpenAvcCtx *ctx, int is_first_slice, int *pic_done)
 
     if (ctx->error != 0) return -1;
 
-    linebuf_init_pic(ctx, &st);
+    linebuf_reset_slice(ctx, st);
+    uint16_t slice_start_mbs = st->recon_cnt;
 
     /* Pipelined MB loop */
     int eos = 0;
-    mb_header_begin(ctx, &st);
+    mb_header_begin(ctx, st);
     do {
-        mb_residual_begin(ctx, &st);
-        (void)mb_header_read(ctx, &st);
+        mb_residual_begin(ctx, st);
+        (void)mb_header_read(ctx, st);
 
-        st.hdr_x++;
-        if (st.hdr_x == st.mb_w) {
-            st.hdr_x = 0;
-            st.hdr_y++;
+        st->hdr_x++;
+        if (st->hdr_x == st->mb_w) {
+            st->hdr_x = 0;
+            st->hdr_y++;
         }
-        st.hdr_cnt++;
-        rotate_hdr_ptrs(ctx, &st);
-        mb_header_begin(ctx, &st);
+        st->hdr_cnt++;
+        rotate_hdr_ptrs(ctx, st);
+        mb_header_begin(ctx, st);
         if (ctx->error != 0) break;
 
-        mb_mv_and_mc_setup(ctx, &st);
-        eos = mb_issue_recon(ctx, &st);
-        advance_recon_pos(&st);
-        rotate_recon_ptrs(ctx, &st);
+        mb_mv_and_mc_setup(ctx, st);
+        eos = mb_issue_recon(ctx, st);
+        advance_recon_pos(st);
+        rotate_recon_ptrs(ctx, st);
 
-        if (st.recon_cnt == st.total_mbs) {
+        if (st->recon_cnt == st->total_mbs) {
             if (eos) break;
             avc_set_error(ctx, AVC_ERR_MB_COUNT_MISMATCH);
             break;
         }
     } while (!eos && ctx->error == 0);
 
-    ctx->mbs_decoded += st.recon_cnt;
-    *pic_done = (st.recon_cnt == st.total_mbs) ? 1 : 0;
+    ctx->mbs_decoded += (uint32_t)(st->recon_cnt - slice_start_mbs);
+    *pic_done = (st->recon_cnt == st->total_mbs) ? 1 : 0;
 
-    /* Drain reconstruction pipeline via 0x0002 */
-    if (*pic_done || ctx->error != 0) {
-        uint32_t target = st.recon_cnt;
+    /* Drain reconstruction pipeline via 0x0002 (matches me_t2img.img 0x883694ec) */
+    {
+        uint32_t target = st->recon_cnt;
         uint32_t prev = 0xffffffffu, stuck = 0;
-        for (;;) {
+        while (target > 0u) {
             uint32_t st2 = AVC_RD(0x0002);
             ctx->last_0002 = st2;
             if (st2 != prev) {
                 stuck = 0;
                 prev = st2;
             }
-            uint32_t done = (st2 & 0xffu) + 1u + ((st2 >> 8) & 0xffu) * (uint32_t)st.mb_w;
+            uint32_t done = (st2 & 0xffu) + 1u + ((st2 >> 8) & 0xffu) * (uint32_t)st->mb_w;
             if (done == target || ++stuck >= AVC_POLL_LIMIT) break;
         }
         if (ctx->error == 0 && stuck >= AVC_POLL_LIMIT) {

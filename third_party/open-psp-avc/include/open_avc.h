@@ -57,7 +57,7 @@ typedef struct OpenAvcFrame {
     uint8_t  is_idr;
     uint8_t  slot_idx;         /* DPB frame slot index (0..OPEN_AVC_MAX_DPB_FRAMES-1) */
     uint8_t  valid;
-    /* EDRAM physical addresses (in ME uncached space 0x40000000 | addr) */
+    /* EDRAM addresses in ME kseg1 uncached space (0xa0000000 | offset) */
     uint32_t y_even_top;
     uint32_t y_even_bot;
     uint32_t y_odd_top;

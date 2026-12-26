@@ -52,9 +52,19 @@ int avc_edram_configure(OpenAvcCtx *ctx, uint32_t max_w, uint32_t max_h,
 
 uint32_t avc_edram_unit_to_uncached(const OpenAvcCtx *ctx, uint32_t units, uint32_t bank)
 {
-    /* In Mode 5: byte offset = (units & ~1) * 8 + bank * 0x200000 */
-    uint32_t off = ((units >> 1) << 4) + bank * ctx->bank_stride;
-    return 0x40000000u | off;
+    /*
+     * Matches me_t2img.img avc_edram_unit_to_phys_addr (0x88366fb0..0x88367038):
+     *   Mode 5 (4 MiB Slim): off = (((units >> 1) & 0x1ffff) << 4) + (bank << 21)
+     *   Mode 0 (2 MiB Phat): off = (((units & 0x30000) | ((units >> 1) & 0x7fff)) << 4) + (bank << 19)
+     * Returned in ME kseg1 uncached space (0xa0000000 | off).
+     */
+    uint32_t off;
+    if (ctx->edram_mode == OPEN_AVC_EDRAM_MODE5_4MB) {
+        off = (((units >> 1) & 0x1ffffu) << 4) + ((bank & 0xffu) << 21);
+    } else {
+        off = (((units & 0x30000u) | ((units >> 1) & 0x7fffu)) << 4) + ((bank & 0xffu) << 19);
+    }
+    return 0xa0000000u | off;
 }
 
 void avc_edram_fill_frame_addrs(const OpenAvcCtx *ctx, uint32_t slot_idx, OpenAvcFrame *f)

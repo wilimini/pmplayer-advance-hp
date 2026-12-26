@@ -120,15 +120,17 @@ $(BUILD_DIR)/me_wili_sys_kernel.o: platform/src/wili_sys_kernel.c | dirs
 	$(CC) $(ME_BRIDGE_CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/me_lib.o: $(ME_CORE_ROOT)/me-lib.c | dirs
-	$(CC) $(ME_BRIDGE_CFLAGS) -c $< -o $@
+	$(CC) $(ME_BRIDGE_CFLAGS) -c $< -o $@.raw
+	psp-objcopy --strip-unneeded -R '.pdr' -R '.text.meLibLoadPrx*' -R '.text.writePrx*' -R '.text.meLibAllocUncached32*' $@.raw $@
+	rm -f $@.raw
 
 $(BUILD_DIR)/me_syscon_avc_stub.o: decoder/me/syscon_avc_stub.S | dirs
 	$(CC) $(ME_BRIDGE_CFLAGS) -c $< -o $@
 
 me_bridge_custom_core.prx: $(ME_BRIDGE_OBJS)
-	$(CC) -G0 -nostartfiles -Wl,-q,-T$(PSPSDK)/lib/linkfile.prx -Wl,-zmax-page-size=128 \
+	$(CC) -G0 -nostdlib -Wl,-q,-T$(PSPSDK)/lib/linkfile.prx -Wl,-zmax-page-size=128 \
 		-Wl,--gc-sections -Wl,-u,__library_exports \
-		$(ME_BRIDGE_OBJS) -L$(PSPSDK)/lib -lpsppower -lpspkernel -lpspsdk \
+		$(ME_BRIDGE_OBJS) -L$(PSPSDK)/lib -lpsppower -lpspkernel -lpspsdk -lpspmodinfo -lgcc \
 		-o $(BUILD_DIR)/me_bridge_custom_core.elf
 	$(FIXUP) $(BUILD_DIR)/me_bridge_custom_core.elf
 	$(PRXGEN) $(BUILD_DIR)/me_bridge_custom_core.elf $@
@@ -177,7 +179,7 @@ $(BUILD_DIR)/ge_yuv_renderer.o: ge_yuv_renderer.cpp | dirs
 	$(CXX) $(COMMON_CXXFLAGS) -c $< -o $@
 
 OPEN_AVC_CFLAGS := -O2 -G0 -Wall -Wextra -Wno-unused-parameter -std=gnu99 \
-	-ffunction-sections -fdata-sections -fno-builtin \
+	-ffunction-sections -fdata-sections -fno-tree-loop-distribute-patterns -fno-builtin \
 	-I$(OPEN_AVC_ROOT)/include -I$(OPEN_AVC_ROOT)/src
 
 $(BUILD_DIR)/open_avc_edram.o: $(OPEN_AVC_ROOT)/src/avc_edram.c | dirs

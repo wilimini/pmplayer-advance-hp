@@ -1,4 +1,3 @@
-#include <string.h>
 #include "open_avc.h"
 #include "avc_asic.h"
 #include "avc_internal.h"
@@ -25,6 +24,7 @@ void avc_dpb_reset(OpenAvcCtx *ctx)
     ctx->prev_poc_lsb          = 0;
     ctx->prev_frame_num_offset = 0;
     ctx->prev_frame_num        = 0;
+    ctx->cur_gop_id            = 0;
 }
 
 static int32_t derive_poc(OpenAvcCtx *ctx)
@@ -100,9 +100,18 @@ static int find_free_slot(OpenAvcCtx *ctx)
     for (uint32_t i = 0; i < ctx->num_dpb_frames; i++) {
         if (!ctx->dpb[i].is_ref && !ctx->dpb[i].output_needed) return (int)i;
     }
-    /* Fallback: evict oldest short-term ref */
+    /* Fallback 1: evict oldest already-outputted slot (never drop un-displayed frame first) */
     int best = -1;
     uint32_t best_order = 0xffffffffu;
+    for (uint32_t i = 0; i < ctx->num_dpb_frames; i++) {
+        if (!ctx->dpb[i].output_needed && ctx->dpb[i].decode_order < best_order) {
+            best_order = ctx->dpb[i].decode_order;
+            best = (int)i;
+        }
+    }
+    if (best >= 0) return best;
+
+    /* Fallback 2: evict oldest slot overall */
     for (uint32_t i = 0; i < ctx->num_dpb_frames; i++) {
         if (ctx->dpb[i].decode_order < best_order) {
             best_order = ctx->dpb[i].decode_order;
@@ -116,6 +125,7 @@ int avc_dpb_begin_picture(OpenAvcCtx *ctx)
 {
     const AvcSliceHdr *sh = &ctx->sh;
     if (sh->nal_unit_type == 5u) {
+        ctx->cur_gop_id++;
         /* IDR: mark all existing refs unused */
         for (uint32_t i = 0; i < ctx->num_dpb_frames; i++) {
             ctx->dpb[i].is_ref = 0;
@@ -141,6 +151,7 @@ int avc_dpb_begin_picture(OpenAvcCtx *ctx)
     s->pic_num       = (int32_t)sh->frame_num;
     s->long_term_frame_idx = -1;
     s->poc           = derive_poc(ctx);
+    s->gop_id        = ctx->cur_gop_id;
     s->decode_order  = ++ctx->decode_counter;
     s->width         = ctx->sps.pic_width_in_mbs * 16u;
     s->height        = ctx->sps.pic_height_in_mbs * 16u;
@@ -318,20 +329,27 @@ void avc_dpb_build_ref_lists(OpenAvcCtx *ctx)
         }
     }
 
-    /* Pack hardware ref code tables (0x0550 / 0x0551): 4 bytes per word, 8 words per list */
-    avc_memzero(ctx->hw_ref_codes, sizeof(ctx->hw_ref_codes));
-    for (int i = 0; i < 8; i++) ctx->hw_ref_map[i] = 0xff;
+    /*
+     * Pack hardware ref code tables (0x0550 / 0x0551): 4 bytes per word, 8 words per list.
+     * Unused entries MUST be 0xff (invalid sentinel, matching me_t2img.img 0x883672c0).
+     */
+    for (int i = 0; i < 16; i++) ctx->hw_ref_codes[i] = 0xffffffffu;
+    for (int i = 0; i < 8; i++)  ctx->hw_ref_map[i]   = 0xff;
 
     for (uint32_t i = 0; i < ctx->ref_l0_cnt && i < 16u; i++) {
         uint8_t code = (uint8_t)(ctx->ref_l0[i] * 2); /* frame slot -> even field slot index */
-        ctx->hw_ref_codes[i >> 2] |= ((uint32_t)code << ((i & 3u) * 8u));
+        uint32_t shift = (i & 3u) * 8u;
+        ctx->hw_ref_codes[i >> 2] = (ctx->hw_ref_codes[i >> 2] & ~(0xffu << shift)) |
+                                    ((uint32_t)code << shift);
         if (code < 8u && ctx->hw_ref_map[code] == 0xff) {
             ctx->hw_ref_map[code] = (int32_t)i;
         }
     }
     for (uint32_t i = 0; i < ctx->ref_l1_cnt && i < 16u; i++) {
         uint8_t code = (uint8_t)(ctx->ref_l1[i] * 2);
-        ctx->hw_ref_codes[8u + (i >> 2)] |= ((uint32_t)code << ((i & 3u) * 8u));
+        uint32_t shift = (i & 3u) * 8u;
+        ctx->hw_ref_codes[8u + (i >> 2)] = (ctx->hw_ref_codes[8u + (i >> 2)] & ~(0xffu << shift)) |
+                                           ((uint32_t)code << shift);
     }
 
     /* Compute implicit B-frame weights & temporal direct dist_scale_factor */
@@ -483,14 +501,18 @@ static void mark_current_picture(OpenAvcCtx *ctx)
     }
 }
 
+static inline int slot_precedes(const AvcDpbSlot *a, const AvcDpbSlot *b)
+{
+    if (a->gop_id != b->gop_id) return a->gop_id < b->gop_id;
+    return a->poc < b->poc;
+}
+
 static int emit_lowest_poc(OpenAvcCtx *ctx, OpenAvcFrame *out_frame)
 {
     int best = -1;
-    int32_t best_poc = 0x7fffffff;
     for (uint32_t i = 0; i < ctx->num_dpb_frames; i++) {
         if (ctx->dpb[i].in_use && ctx->dpb[i].output_needed) {
-            if (best < 0 || ctx->dpb[i].poc < best_poc) {
-                best_poc = ctx->dpb[i].poc;
+            if (best < 0 || slot_precedes(&ctx->dpb[i], &ctx->dpb[best])) {
                 best = (int)i;
             }
         }
@@ -524,33 +546,44 @@ int avc_dpb_finish_picture(OpenAvcCtx *ctx, OpenAvcFrame *out_frame)
     mark_current_picture(ctx);
     ctx->frames_decoded++;
 
-    /*
-     * Output policy:
-     *   - If no B-frames (Baseline / low-delay P-only where POC is monotonic) or
-     *     DPB has > max_refs frames waiting or non-ref B-frame with lowest POC:
-     *     emit lowest POC immediately when DPB has >= reorder_depth frames.
-     *   - Simple & exact H.264 bumping: emit when count(output_needed) > reorder_frames,
-     *     or immediately if current picture is non-ref (B) and has lowest POC.
-     */
     uint32_t out_cnt = 0;
     uint32_t used_cnt = 0;
+    int prior_gop_pending = 0;
     for (uint32_t i = 0; i < ctx->num_dpb_frames; i++) {
         if (ctx->dpb[i].in_use) used_cnt++;
-        if (ctx->dpb[i].in_use && ctx->dpb[i].output_needed) out_cnt++;
+        if (ctx->dpb[i].in_use && ctx->dpb[i].output_needed) {
+            out_cnt++;
+            if (ctx->dpb[i].gop_id < ctx->cur_gop_id) {
+                prior_gop_pending = 1;
+            }
+        }
     }
 
-    /* For Baseline / no-reorder streams (poc_type == 2 or profile == 66), output immediately */
+    const AvcDpbSlot *cur = &ctx->dpb[ctx->cur_slot];
+    uint32_t reorder_limit = (ctx->num_dpb_frames > 2u) ? (ctx->num_dpb_frames - 2u) : 1u;
     int low_delay = (ctx->sps.profile_idc == 66u || ctx->sps.poc_type == 2u);
-    if (low_delay || used_cnt >= ctx->num_dpb_frames || out_cnt > ctx->max_refs) {
+
+    /*
+     * H.264 bumping:
+     *   - Always drain any remaining frames from a prior GOP first.
+     *   - Low-delay streams (Baseline / POC type 2) and IDR frames (no later frame
+     *     in the same GOP can precede an IDR in output order) emit immediately.
+     *   - Non-B anchor frames (I/P) emit the previous anchor once >= 2 frames await output.
+     *   - Also emit when DPB reaches capacity or exceeds reorder_limit.
+     */
+    if (low_delay || prior_gop_pending || cur->is_idr ||
+        (cur->slice_type != AVC_SLICE_B && out_cnt >= 2u) ||
+        used_cnt >= ctx->num_dpb_frames || out_cnt > reorder_limit) {
         return emit_lowest_poc(ctx, out_frame);
     }
 
-    /* Also emit immediately if current frame is a B-frame and is the lowest POC */
-    if (ctx->dpb[ctx->cur_slot].slice_type == AVC_SLICE_B) {
-        int32_t cur_poc = ctx->dpb[ctx->cur_slot].poc;
+    /* Emit non-ref B-frame immediately when it is the earliest (gop_id, poc) */
+    if (cur->slice_type == AVC_SLICE_B && cur->is_ref == 0) {
         int is_min = 1;
         for (uint32_t i = 0; i < ctx->num_dpb_frames; i++) {
-            if (ctx->dpb[i].in_use && ctx->dpb[i].output_needed && ctx->dpb[i].poc < cur_poc) {
+            if ((int)i == ctx->cur_slot) continue;
+            if (ctx->dpb[i].in_use && ctx->dpb[i].output_needed &&
+                slot_precedes(&ctx->dpb[i], cur)) {
                 is_min = 0;
                 break;
             }

@@ -125,6 +125,7 @@ typedef struct AvcDpbSlot {
     int32_t  pic_num;
     int32_t  long_term_frame_idx;
     int32_t  poc;
+    uint32_t gop_id;
     uint32_t decode_order;
     uint32_t width;
     uint32_t height;
@@ -132,6 +133,47 @@ typedef struct AvcDpbSlot {
     uint32_t *col_mv;
     uint32_t *col_info;
 } AvcDpbSlot;
+
+typedef struct AvcSliceRunState {
+    uint16_t mb_w;
+    uint16_t mb_h;
+    uint16_t ring_stride;
+    uint16_t total_mbs;
+    uint16_t hdr_cnt;
+    uint16_t recon_cnt;
+    uint16_t hdr_x, hdr_y;
+    uint16_t recon_x, recon_y;
+    uint32_t ring_idx;
+    uint32_t edge_flags;     /* 0x0430 bits 16..23 */
+    uint32_t mv_edge_flags;  /* 0x0506 */
+    uint32_t intra_prev0;    /* 0x0307 -> 0x0582 */
+    uint32_t intra_prev1;    /* 0x0308 -> 0x0583 */
+    uint8_t  cur_qp;
+    uint8_t  slice_type;     /* 0=P, 1=B, 2=I */
+    uint8_t  is_cabac;
+    uint8_t  constrained_intra;
+    uint8_t  col_is_short_term;
+    uint8_t  is_multi_slice;
+    uint32_t *col_mv;
+    uint32_t *col_info;
+
+    /* Header stage neighbor pointers */
+    AvcMbRec *hdr_cur;
+    AvcMbRec *hdr_nb_l;
+    AvcMbRec *hdr_nb_t;
+    AvcMbRec *hdr_prev;
+    AvcMbRec *hdr_left_src;
+    AvcMbRec *hdr_left_dst;
+
+    /* Recon stage neighbor pointers */
+    AvcMbRec *rec_cur;
+    AvcMbRec *rec_nb_l;
+    AvcMbRec *rec_nb_t;
+    AvcMbRec *rec_nb_tr;
+    AvcMbRec *rec_nb_tl;
+    AvcMbRec *rec_left_src;
+    AvcMbRec *rec_left_dst;
+} AvcSliceRunState;
 
 struct OpenAvcCtx {
     /* Configuration & EDRAM pool */
@@ -163,6 +205,7 @@ struct OpenAvcCtx {
     uint32_t prev_poc_lsb;
     int32_t  prev_frame_num_offset;
     uint32_t prev_frame_num;
+    uint32_t cur_gop_id;
     uint32_t decode_counter;
 
     /* DPB & Reference lists */
@@ -179,10 +222,11 @@ struct OpenAvcCtx {
     uint16_t   implicit_w[64];   /* [l1*8 + l0] */
     uint16_t   dist_scale[8];    /* [l0] */
 
-    /* MB line buffer ring & neighbor pointers */
-    AvcMbRec   mb_ring[OPEN_AVC_MAX_MB_W + 4];
-    AvcMbRec   mb_dummy;
-    AvcMbRec   mb_left[2];
+    /* MB line buffer ring, neighbor pointers & persistent slice state */
+    AvcMbRec         mb_ring[OPEN_AVC_MAX_MB_W + 4];
+    AvcMbRec         mb_dummy;
+    AvcMbRec         mb_left[2];
+    AvcSliceRunState slice_st;
 
     /* Runtime error & stats */
     uint32_t   error;
@@ -205,7 +249,7 @@ static inline void avc_set_error(OpenAvcCtx *ctx, uint32_t err)
 
 static inline void avc_memzero(void *dst, size_t n)
 {
-    uint8_t *p = (uint8_t *)dst;
+    volatile uint8_t *p = (volatile uint8_t *)dst;
     while (n--) *p++ = 0;
 }
 

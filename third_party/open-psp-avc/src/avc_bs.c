@@ -14,8 +14,8 @@ void avc_bs_set_window_and_mode(uint32_t window_phys, uint32_t edram_mode)
 
 int avc_bs_dma_start(OpenAvcCtx *ctx, uint32_t au_phys, uint32_t au_size)
 {
-    /* Pad 12 zero bytes at the end of the AU (uncached write) */
-    volatile uint8_t *pad = (volatile uint8_t *)((au_phys + au_size) | 0x40000000u);
+    /* Pad 12 zero bytes at the end of the AU (ME kseg1 uncached write) */
+    volatile uint8_t *pad = (volatile uint8_t *)((au_phys + au_size) | 0xa0000000u);
     for (int i = 0; i < 12; i++) {
         pad[i] = 0;
     }
