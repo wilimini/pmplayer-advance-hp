@@ -41,7 +41,21 @@ inline void* vramAddr(unsigned offset) {
 class HpPresenter {
 public:
     HpPresenter() {
-        std::memset(vramAddr(0), 0, 2 * kFrameBytes);
+        std::memset(vramAddr(0), 0, 3 * kFrameBytes);
+        sceDisplaySetMode(0, 480, 272);
+        sceGuStart(GU_DIRECT, commands_);
+        sceGuDrawBuffer(GU_PSM_8888, nullptr, 512);
+        sceGuDispBuffer(480, 272, reinterpret_cast<void*>(kFrameBytes), 512);
+        sceGuOffset(2048 - 240, 2048 - 136);
+        sceGuViewport(2048, 2048, 480, 272);
+        sceGuScissor(0, 0, 480, 272);
+        sceGuEnable(GU_SCISSOR_TEST);
+        sceGuFinish();
+        sceGuSync(0, 0);
+        sceDisplayWaitVblankStart();
+        sceGuDisplay(GU_TRUE);
+        sceDisplaySetFrameBuf(vramAddr(kFrameBytes), 512,
+                              PSP_DISPLAY_PIXEL_FORMAT_8888, PSP_DISPLAY_SETBUF_NEXTFRAME);
     }
 
     int present(const void* pixels, PspVideoPixelFormat format, const PspVideoStatus* status) {
@@ -50,10 +64,14 @@ public:
             (pixels && format == PSP_VIDEO_PIXEL_FORMAT_YUV420P)
                 ? static_cast<const PspVideoYuvFrame*>(pixels)
                 : nullptr;
-        if (yuv && yuv->planes[0] && yuv->planes[1] && yuv->planes[2] &&
-            yuv->width > 1 && yuv->height > 1) {
-            saveYuv(*yuv);
-            haveFrame_ = true;
+        const bool validYuv = yuv && yuv->planes[0] && yuv->planes[1] && yuv->planes[2] &&
+                              yuv->width > 1 && yuv->height > 1;
+        const bool hasOverlay =
+            status->controls_visible || status->seeking || status->paused || status->buffering;
+
+        // Only wait for VBlank if the previous NEXTFRAME flip has not latched yet.
+        if (hasFlipped_ && sceDisplayGetVcount() == lastFlipVcount_) {
+            sceDisplayWaitVblankStart();
         }
 
         const unsigned drawOffset = page_ * kFrameBytes;
@@ -65,25 +83,44 @@ public:
         sceGuDisable(GU_DEPTH_TEST);
         sceGuDisable(GU_CULL_FACE);
         sceGuDisable(GU_ALPHA_TEST);
-        sceGuDrawBuffer(GU_PSM_8888, reinterpret_cast<void*>(drawOffset), 512);
 
-        const PspVideoYuvFrame* drawYuv = yuv ? yuv : (haveSaved_ ? &savedDesc_ : nullptr);
-        if (drawYuv) {
-            yuv_.draw(*drawYuv, 480, 272, 270, 480, 270);
+        if (validYuv && !hasOverlay) {
+            // Zero-copy fast path: convert YUV directly into the display page.
+            sceGuDrawBuffer(GU_PSM_8888, reinterpret_cast<void*>(drawOffset), 512);
+            yuv_.draw(*yuv, 480, 272, 270, 480, 270);
+            cleanPage_ = static_cast<int>(page_);
         } else {
-            fillRect(0, 0, 480, 272, 0xff000000u);
+            if (validYuv) {
+                sceGuDrawBuffer(GU_PSM_8888, reinterpret_cast<void*>(2u * kFrameBytes), 512);
+                yuv_.draw(*yuv, 480, 272, 270, 480, 270);
+                sceGuTexSync();
+                cleanPage_ = 2;
+            }
+            sceGuDrawBuffer(GU_PSM_8888, reinterpret_cast<void*>(drawOffset), 512);
+            if (cleanPage_ < 0) {
+                fillRect(0, 0, 480, 272, 0xff000000u);
+            } else if (!validYuv && hasOverlay && cleanPage_ == static_cast<int>(page_)) {
+                sceGuCopyImage(GU_PSM_8888, 0, 0, 480, 272, 512, vramAddr(cleanPage_ * kFrameBytes),
+                               0, 0, 512, vramAddr(2u * kFrameBytes));
+                sceGuTexSync();
+                cleanPage_ = 2;
+            } else if (cleanPage_ != static_cast<int>(page_)) {
+                sceGuCopyImage(GU_PSM_8888, 0, 0, 480, 272, 512, vramAddr(cleanPage_ * kFrameBytes),
+                               0, 0, 512, vramAddr(drawOffset));
+                sceGuTexSync();
+            }
         }
 
-        // Minimal translucent OSD bar when paused, seeking, or controls are visible.
-        if (status->controls_visible || status->seeking || status->paused || status->buffering) {
+        if (hasOverlay) {
             drawMinimalOsd(*status);
         }
 
         sceGuFinish();
         sceGuSync(0, 0);
-        sceDisplayWaitVblankStart();
         sceDisplaySetFrameBuf(vramAddr(drawOffset), 512,
-                              PSP_DISPLAY_PIXEL_FORMAT_8888, PSP_DISPLAY_SETBUF_IMMEDIATE);
+                              PSP_DISPLAY_PIXEL_FORMAT_8888, PSP_DISPLAY_SETBUF_NEXTFRAME);
+        lastFlipVcount_ = sceDisplayGetVcount();
+        hasFlipped_ = true;
         page_ ^= 1u;
         return 0;
     }
@@ -93,47 +130,9 @@ private:
     alignas(16) unsigned int commands_[16384]{};
     pspapp::GeYuvRenderer yuv_;
     unsigned page_ = 0;
-    bool haveFrame_ = false;
-    bool haveSaved_ = false;
-
-    // Small CPU-side snapshot of the last YUV frame for clean pause/OSD redraws.
-    uint8_t* savedBuf_ = nullptr;
-    size_t savedCap_ = 0;
-    PspVideoYuvFrame savedDesc_{};
-
-    void saveYuv(const PspVideoYuvFrame& src) {
-        const int cw = (src.width + 1) / 2;
-        const int ch = (src.height + 1) / 2;
-        const int yStride = (src.width + 15) & ~15;
-        const int cStride = (cw + 15) & ~15;
-        const size_t yBytes = static_cast<size_t>(yStride) * src.height;
-        const size_t cBytes = static_cast<size_t>(cStride) * ch;
-        const size_t need = yBytes + 2 * cBytes + 64;
-        if (need > savedCap_) {
-            delete[] savedBuf_;
-            savedBuf_ = new uint8_t[need];
-            savedCap_ = need;
-        }
-        uint8_t* yDst = savedBuf_;
-        uint8_t* uDst = yDst + yBytes;
-        uint8_t* vDst = uDst + cBytes;
-        for (int y = 0; y < src.height; ++y)
-            std::memcpy(yDst + y * yStride, src.planes[0] + y * src.strides[0], src.width);
-        for (int y = 0; y < ch; ++y) {
-            std::memcpy(uDst + y * cStride, src.planes[1] + y * src.strides[1], cw);
-            std::memcpy(vDst + y * cStride, src.planes[2] + y * src.strides[2], cw);
-        }
-        sceKernelDcacheWritebackRange(savedBuf_, static_cast<unsigned>(yBytes + 2 * cBytes));
-        savedDesc_.planes[0] = yDst;
-        savedDesc_.planes[1] = uDst;
-        savedDesc_.planes[2] = vDst;
-        savedDesc_.strides[0] = yStride;
-        savedDesc_.strides[1] = cStride;
-        savedDesc_.strides[2] = cStride;
-        savedDesc_.width = src.width;
-        savedDesc_.height = src.height;
-        haveSaved_ = true;
-    }
+    int cleanPage_ = -1;
+    unsigned int lastFlipVcount_ = 0;
+    bool hasFlipped_ = false;
 
     void fillRect(int x, int y, int w, int h, uint32_t abgr) {
         if (w <= 0 || h <= 0) return;
@@ -168,11 +167,6 @@ private:
             fillRect(244, 122, 8, 28, 0xffffffffu);
         }
         sceGuDisable(GU_BLEND);
-    }
-
-public:
-    ~HpPresenter() {
-        delete[] savedBuf_;
     }
 };
 
