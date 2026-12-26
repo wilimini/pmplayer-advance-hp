@@ -681,7 +681,7 @@ char *mkv_play_open(struct mkv_play_struct *p, struct movie_file_struct *movie, 
 		return("mkv_play_open: sceKernelCreateThread failed on show_thread");
 	}
 	
-	p->demux_thread = sceKernelCreateThread("demux", mkv_demux_thread, 0x30, 0x10000, PSP_THREAD_ATTR_USER, 0);
+	p->demux_thread = sceKernelCreateThread("demux", mkv_demux_thread, 0x30, 0x10000, PSP_THREAD_ATTR_USER|PSP_THREAD_ATTR_VFPU, 0);
 	if (p->demux_thread < 0) {
 		mkv_play_close(p, 0, pspType);
 		return("mkv_play_open: sceKernelCreateThread failed on demux_thread");
