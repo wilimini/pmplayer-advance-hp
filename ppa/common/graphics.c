@@ -259,8 +259,8 @@ void setGraphicsVideoMode(int mode) {
 
 void initGraphicsWithTVoutSupported() {
 	displayBufferNumber = 0;
-	frameBuffer[0] = (void*)0x0a000000;
-	frameBuffer[1] = (void*)(0x0a000000 + PSP_TVOUT_BUFFER_SIZE);
+	frameBuffer[0] = (void*)0x0b000000;
+	frameBuffer[1] = (void*)(0x0b000000 + PSP_TVOUT_BUFFER_SIZE);
 
 	
 	guSetupPSPLCD();

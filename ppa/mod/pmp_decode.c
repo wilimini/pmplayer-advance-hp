@@ -142,7 +142,7 @@ char *pmp_decode_open(struct pmp_decode_struct *p, char *s, int pspType, int tvA
 		i = 0;
 		for (; i < p->number_of_frame_buffers; i++)
 			{
-			p->video_frame_buffers[i] = (void*)(0x0a000000 + (i+1)*1572864);
+			p->video_frame_buffers[i] = (void*)(0x0b000000 + (i+1)*1572864);
 			//p->video_frame_buffers[i] = (void*)(0x0a000000 + i*1572864);
 			memset(p->video_frame_buffers[i], 0, 1572864);
 			}
