@@ -386,16 +386,6 @@ int PmpAvcPlayer::init(char* ppaPath) {
 		return 0;
 	}
 
-	// Load WiliMini Media Engine High Profile bridge PRX (non-fatal if absent).
-	memset(tempPath, 0, 1024);
-	sprintf(tempPath, "%s%s", applicationPath, "me_bridge_custom_core.prx");
-	modid = m33KernelLoadModule(tempPath, 0, NULL);
-	if (modid >= 0) {
-		if (sceKernelStartModule(modid, 0, 0, &status, NULL) >= 0) {
-			hp_set_bridge_loaded(1);
-		}
-	}
-
 #ifdef DEBUG
 	pspDebugScreenPrintf("load i18n.prx...\n");
 #endif
@@ -408,16 +398,6 @@ int PmpAvcPlayer::init(char* ppaPath) {
 	modid = sceKernelStartModule(modid, 0, 0, &status, NULL);
 	if (modid < 0){
 		return 0;
-	}
-
-	// Load WiliMini Media Engine High Profile bridge PRX (non-fatal if absent).
-	memset(tempPath, 0, 1024);
-	sprintf(tempPath, "%s%s", applicationPath, "me_bridge_custom_core.prx");
-	modid = m33KernelLoadModule(tempPath, 0, NULL);
-	if (modid >= 0) {
-		if (sceKernelStartModule(modid, 0, 0, &status, NULL) >= 0) {
-			hp_set_bridge_loaded(1);
-		}
 	}
 
 	memset(tempPath, 0, 1024);
@@ -434,8 +414,8 @@ int PmpAvcPlayer::init(char* ppaPath) {
 #ifdef DEBUG
 	pspDebugScreenPrintf("load usbhost driver...\n");
 #endif
-	if ( ! UsbHost::loadUsbHostPrx(tempPath))
-		return 0;
+	// Non-fatal: PSPLink or another hostfs driver may already be resident.
+	UsbHost::loadUsbHostPrx(tempPath);
 #endif
 
 #ifdef ENABLE_NETHOST
@@ -445,8 +425,10 @@ int PmpAvcPlayer::init(char* ppaPath) {
 #ifdef DEBUG
 	pspDebugScreenPrintf("malloc avc ddrtop ...\n");
 #endif
-	if( mp4_avc_init_ddrtop() != 1 )
+	if( mp4_avc_init_ddrtop() != 1 ) {
+		pspDebugScreenPrintf("init fail: mp4_avc_init_ddrtop\n");
 		return 0;
+	}
 
 #ifdef DEBUG
 	pspDebugScreenPrintf("malloc psp 1k frame buffer ...\n");
@@ -480,8 +462,10 @@ int PmpAvcPlayer::init(char* ppaPath) {
 #ifdef DEBUG
 	pspDebugScreenPrintf("init config...\n");
 #endif
-	if ( !Config::loadConfig("config.xml") )
+	if ( !Config::loadConfig("config.xml") ) {
+		pspDebugScreenPrintf("init fail: config.xml\n");
 		return 0;
+	}
 	config = Config::getInstance();
 
 	idleSecond = 300;
@@ -493,8 +477,10 @@ int PmpAvcPlayer::init(char* ppaPath) {
 	strcat(skinPath, config->getStringValue("config/windows/skin/current", "default") ) ;
 	strcat(skinPath, "/") ;
 
-	if ( !Skin::loadSkin( skinPath ) )
+	if ( !Skin::loadSkin( skinPath ) ) {
+		pspDebugScreenPrintf("init fail: skin %s\n", skinPath);
 		return 0;
+	}
 
 
 	//TODO load main font
@@ -508,8 +494,10 @@ int PmpAvcPlayer::init(char* ppaPath) {
 #ifdef DEBUG
 	pspDebugScreenPrintf("load main_font...\n");
 #endif
-	if ( ! fontManager->loadMainFont( tempPath ) )
+	if ( ! fontManager->loadMainFont( tempPath ) ) {
+		pspDebugScreenPrintf("init fail: font %s\n", tempPath);
 		return 0;
+	}
 #ifdef DEBUG
 	pspDebugScreenPrintf("load main_font finished...\n");
 #endif
@@ -557,9 +545,7 @@ int PmpAvcPlayer::init(char* ppaPath) {
 	char* result;
 	result = load_codec_prx(applicationPath, sceKernelDevkitVersion());
 	if (result!=0){
-#ifdef DEBUG
-		pspDebugScreenPrintf("%s\n",result);
-#endif
+		pspDebugScreenPrintf("init fail: %s\n", result);
 		return 0;
 	}
 

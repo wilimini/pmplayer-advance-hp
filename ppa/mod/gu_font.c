@@ -623,7 +623,7 @@ char* gu_font_load( char* name )
 		return("gu_font_load: FT_New_Face failed");
 		}
 	
-	error = FT_Stroker_New(face->memory, &stroker);
+	error = FT_Stroker_New(library, &stroker);
 	if(error)
 		{
 		FT_Done_Face(face);

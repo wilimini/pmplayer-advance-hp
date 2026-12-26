@@ -9,10 +9,14 @@
 #include <pspdisplay.h>
 #include <pspgu.h>
 #include <pspkernel.h>
+#include <pspctrl.h>
 #include <psppower.h>
 
 #include <algorithm>
 #include <cstdint>
+#include <pspctrl.h>
+#include <psppower.h>
+#include <unistd.h>
 #include <cstdio>
 #include <cstring>
 
@@ -241,12 +245,29 @@ char* hp_play(struct movie_file_struct* movie,
         return g_hp_error;
     }
 
+    char logRoot[256];
+    if (!getcwd(logRoot, sizeof(logRoot))) {
+        std::snprintf(logRoot, sizeof(logRoot), "ms0:/PSP/GAME/PPA_HP");
+    }
+
+    // Boost CPU/bus clock to 333/166 MHz for High Profile H.264 decoding.
+    scePowerSetClockFrequency(333, 333, 166);
+
+    // Wait briefly for the launch button to be released so cancel_button does not trigger immediately.
+    for (int i = 0; i < 20; ++i) {
+        SceCtrlData pad{};
+        sceCtrlPeekBufferPositive(&pad, 1);
+        if ((pad.Buttons & (PSP_CTRL_CIRCLE | PSP_CTRL_CROSS)) == 0) break;
+        sceKernelDelayThread(15000);
+    }
+
     HpPresenter presenter;
     PspVideoPresenter callbacks{};
     callbacks.opaque = &presenter;
     callbacks.present = presentBridge;
 
     PspVideoOptions opts{};
+    opts.log_root = logRoot;
     opts.path = movie->movie_file;
     opts.buffer_frames = (pspType >= 1) ? 8 : 4;
     opts.backend = PSP_VIDEO_BACKEND_NATIVE_ME;
