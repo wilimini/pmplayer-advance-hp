@@ -11,6 +11,7 @@ FIXUP := psp-fixup-imports
 BUILD_EXPORTS := psp-build-exports
 
 ME_CORE_ROOT := ../third_party/psp-media-engine-custom-core
+OPEN_AVC_ROOT := ../third_party/open-psp-avc
 ME_INC_DIR := build/me_inc
 BUILD_DIR := build
 
@@ -45,6 +46,8 @@ DECODER_INCS := \
 	-I$(FFMPEG_PREFIX)/include \
 	-I$(ME_INC_DIR) \
 	-I$(ME_CORE_ROOT) \
+	-I$(OPEN_AVC_ROOT)/include \
+	-I$(OPEN_AVC_ROOT)/src \
 	-I$(PSPSDK)/include
 
 COMMON_CFLAGS := -O2 -G0 -Wall $(DECODER_DEFS) $(DECODER_INCS)
@@ -84,7 +87,13 @@ LIB_OBJS := \
 	$(BUILD_DIR)/wili_log.o \
 	$(BUILD_DIR)/wili_log_sink.o \
 	$(BUILD_DIR)/wili_sys.o \
-	$(BUILD_DIR)/ge_yuv_renderer.o
+	$(BUILD_DIR)/ge_yuv_renderer.o \
+	$(BUILD_DIR)/open_avc_edram.o \
+	$(BUILD_DIR)/open_avc_bs.o \
+	$(BUILD_DIR)/open_avc_headers.o \
+	$(BUILD_DIR)/open_avc_dpb.o \
+	$(BUILD_DIR)/open_avc_slice_hw.o \
+	$(BUILD_DIR)/open_avc_core.o
 
 .PHONY: all clean dirs
 
@@ -166,6 +175,28 @@ $(BUILD_DIR)/wili_sys.o: platform/src/wili_sys.S | dirs
 
 $(BUILD_DIR)/ge_yuv_renderer.o: ge_yuv_renderer.cpp | dirs
 	$(CXX) $(COMMON_CXXFLAGS) -c $< -o $@
+
+OPEN_AVC_CFLAGS := -O2 -G0 -Wall -Wextra -Wno-unused-parameter -std=gnu99 \
+	-ffunction-sections -fdata-sections -fno-builtin \
+	-I$(OPEN_AVC_ROOT)/include -I$(OPEN_AVC_ROOT)/src
+
+$(BUILD_DIR)/open_avc_edram.o: $(OPEN_AVC_ROOT)/src/avc_edram.c | dirs
+	$(CC) $(OPEN_AVC_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/open_avc_bs.o: $(OPEN_AVC_ROOT)/src/avc_bs.c | dirs
+	$(CC) $(OPEN_AVC_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/open_avc_headers.o: $(OPEN_AVC_ROOT)/src/avc_headers.c | dirs
+	$(CC) $(OPEN_AVC_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/open_avc_dpb.o: $(OPEN_AVC_ROOT)/src/avc_dpb.c | dirs
+	$(CC) $(OPEN_AVC_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/open_avc_slice_hw.o: $(OPEN_AVC_ROOT)/src/avc_slice_hw.c | dirs
+	$(CC) $(OPEN_AVC_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/open_avc_core.o: $(OPEN_AVC_ROOT)/src/open_avc.c | dirs
+	$(CC) $(OPEN_AVC_CFLAGS) -c $< -o $@
 
 libhpdecoder.a: $(LIB_OBJS)
 	$(AR) rcs $@ $(LIB_OBJS)
