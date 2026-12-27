@@ -54,7 +54,7 @@ struct vertex_struct
 	};
 
 
-extern unsigned int __attribute__((aligned(16))) pmp_gu_list[262144];
+extern unsigned int __attribute__((aligned(16))) pmp_gu_list[16384];
 
 extern char info_string[512];
 extern int info_count;

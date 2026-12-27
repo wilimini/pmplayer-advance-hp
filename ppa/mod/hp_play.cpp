@@ -110,7 +110,7 @@ public:
           loadedStat_(loadedStat) {
         uiLock_ = sceKernelCreateSema("hp_ui_lock", 0, 1, 1, nullptr);
 
-        tvOut_ = (m33IsTVOutSupported(pspType_) && videoMode_ != 0);
+        tvOut_ = (m33IsTVOutSupported(pspType_) && videoMode_ != 0 && getSlimFrameBufferBase() != nullptr);
         if (tvOut_) {
             viewW_ = 720;
             viewH_ = 480;
@@ -1024,7 +1024,7 @@ char* hp_play(struct movie_file_struct* movie,
     opts.log_root = logRoot;
     opts.path = fileUrl;
     opts.start_ms = (loadedStat && stat.resume_pos > 0) ? stat.resume_pos : 0;
-    opts.buffer_frames = (pspType >= 1) ? 8 : 4;
+    opts.buffer_frames = (getSlimFrameBufferBase() != nullptr) ? 8 : 4;
     opts.backend = PSP_VIDEO_BACKEND_NATIVE_ME;
     opts.cancel_button = PSP_VIDEO_CANCEL_CIRCLE;
     opts.presenter = &callbacks;

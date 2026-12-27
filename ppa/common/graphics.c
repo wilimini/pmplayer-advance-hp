@@ -62,7 +62,7 @@ void copyVramToExtraMemoryTVOutProgressive();
 void flipScreenWithoutTVOutSupported();
 void flipScreenWithTVOutSupported();
 
-unsigned int __attribute__((aligned(16))) list[262144];
+unsigned int __attribute__((aligned(16))) list[16384];
 static int pspType = 0;
 static int videoMode = 0;
 static int tvAspectRatio = 0; //0=16:9; 1=4:3
@@ -305,7 +305,7 @@ void initGraphicsWithoutTVoutSupported() {
 
 void initGraphics(int type, int mode){
 	pspType = type;
-	if ( m33IsTVOutSupported(pspType) ) {
+	if ( m33IsTVOutSupported(pspType) && getSlimFrameBufferBase() != NULL ) {
 		pFlipScreen = flipScreenWithTVOutSupported;
 		initGraphicsWithTVoutSupported();
 		setGraphicsVideoMode(mode);
