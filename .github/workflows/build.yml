@@ -21,7 +21,7 @@ jobs:
         shell: sh
     steps:
       - name: Install build helpers
-        run: apk add --no-cache bash curl patch git
+        run: apk add --no-cache bash curl patch git zip
 
       - name: Check out source and submodules
         uses: actions/checkout@v4
@@ -92,7 +92,7 @@ jobs:
           fi
           mkdir -p artifacts
           ARCHIVE="PPA_HP-${VERSION}.zip"
-          (cd dist/PSP/GAME && python3 -m zipfile -c "$GITHUB_WORKSPACE/artifacts/$ARCHIVE" PPA_HP)
+          (cd dist/PSP/GAME && zip -r "$GITHUB_WORKSPACE/artifacts/$ARCHIVE" PPA_HP)
           (cd artifacts && sha256sum "$ARCHIVE" > "$ARCHIVE.sha256")
           ls -lh artifacts/
 
