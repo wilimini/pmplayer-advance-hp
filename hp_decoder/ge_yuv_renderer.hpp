@@ -70,6 +70,14 @@ public:
               int dispAspectW = 480, int dispAspectH = 270,
               int tvScaleX = 100, int tvScaleY = 100) const;
 
+    /* Draws YUV420P directly into an arbitrary destination rectangle (dstX, dstY, dstW, dstH)
+     * clipped to [0, viewW) x [0, viewH), supporting zoom (>100%), custom aspect ratios,
+     * TV-Out overscan, and optional 180-degree inversion. Leaves GU_BLEND disabled. */
+    void drawRect(const PspVideoYuvFrame& frame,
+                  int dstX, int dstY, int dstW, int dstH,
+                  int viewW = 480, int viewH = 272,
+                  bool invert180 = false) const;
+
 private:
     alignas(16) unsigned int clut_[5][256]{};
     static void fill(int x, int y, int w, int h, unsigned color);

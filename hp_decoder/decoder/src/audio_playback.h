@@ -11,6 +11,14 @@
 #define AUDIO_SAMPLES 2048
 #define AUDIO_BLOCKS 64
 #define AUDIO_PREFILL 48
+#define AUDIO_MAX_TRACKS 16
+
+static int audio_track_streams[AUDIO_MAX_TRACKS];
+static int audio_track_count;
+static volatile int audio_selected_track;
+static volatile int audio_volume_boost = 3;
+static volatile int audio_channel_mode = 0;
+
 static struct {
     int16_t pcm[AUDIO_BLOCKS][AUDIO_SAMPLES * 2] __attribute__((aligned(64)));
     /* SRC returns when PCM is queued, not when its memory is reusable.
@@ -24,7 +32,7 @@ static struct {
     AVCodecContext *codec;
     AVFrame *frame;
     AVPacket *packet;
-    int stream, rate, channels, reserved;
+    int stream, rate, channels, reserved, disabled;
     SceUID space, ready, go, decoder_thread, output_thread;
     volatile int stop, eof, input_eof, error;
     volatile unsigned produced, consumed;
@@ -62,6 +70,46 @@ static int audio_wait(SceUID sem)
         if ((unsigned)ret != 0x800201a8u) return ret;
     }
     return -1;
+}
+
+static void audio_enumerate_tracks(const AVFormatContext *fmt)
+{
+    audio_track_count = 0;
+    if (!fmt) return;
+    for (unsigned i = 0; i < fmt->nb_streams && audio_track_count < AUDIO_MAX_TRACKS; ++i) {
+        const AVCodecParameters *par = fmt->streams[i]->codecpar;
+        if (!par || par->codec_type != AVMEDIA_TYPE_AUDIO) continue;
+        const AVCodec *dec = avcodec_find_decoder(par->codec_id);
+        if (!dec && par->codec_id == AV_CODEC_ID_AAC)
+            dec = avcodec_find_decoder_by_name("aac");
+        if (!dec) continue;
+        audio_track_streams[audio_track_count++] = (int)i;
+    }
+}
+
+static void audio_apply_postfx(int16_t *dst, const int16_t *src, unsigned samples,
+                               int vol_boost, int ch_mode)
+{
+    const int shift = vol_boost - 3; /* 0..6 -> -3..+3 (matches PPA audio_util.c) */
+    for (unsigned i = 0; i < samples; ++i) {
+        int l = src[i * 2 + 0];
+        int r = src[i * 2 + 1];
+        if (ch_mode < 0) r = l;
+        else if (ch_mode > 0) l = r;
+        if (shift > 0) {
+            l <<= shift;
+            r <<= shift;
+            if (l > 32767) l = 32767;
+            else if (l < -32768) l = -32768;
+            if (r > 32767) r = 32767;
+            else if (r < -32768) r = -32768;
+        } else if (shift < 0) {
+            l >>= (-shift);
+            r >>= (-shift);
+        }
+        dst[i * 2 + 0] = (int16_t)l;
+        dst[i * 2 + 1] = (int16_t)r;
+    }
 }
 
 static int audio_publish(void)
@@ -308,6 +356,13 @@ static int audio_output_thread(SceSize size, void *arg)
         }
         uint64_t before = sceKernelGetSystemTimeWide();
         if (!audio.first_output_us) audio.first_output_us = before;
+        const int vol_boost = __atomic_load_n(&audio_volume_boost, __ATOMIC_ACQUIRE);
+        const int ch_mode = __atomic_load_n(&audio_channel_mode, __ATOMIC_ACQUIRE);
+        if (vol_boost != 3 || ch_mode != 0) {
+            int16_t *fx = audio.dma_pcm[audio.blocks & 3u];
+            audio_apply_postfx(fx, dma, AUDIO_SAMPLES, vol_boost, ch_mode);
+            dma = fx;
+        }
         sceKernelDcacheWritebackRange(dma, sizeof(audio.pcm[0]));
         int ret = sceAudioSRCOutputBlocking(PSP_AUDIO_VOLUME_MAX, dma);
         if (ret < 0) { audio.error = ret; break; }
@@ -375,6 +430,13 @@ static int audio_output_thread(SceSize size, void *arg)
         before = sceKernelGetSystemTimeWide();
         if (!audio.first_output_us) audio.first_output_us = before;
         int16_t *dma = audio.pcm[slot];
+        const int vol_boost = __atomic_load_n(&audio_volume_boost, __ATOMIC_ACQUIRE);
+        const int ch_mode = __atomic_load_n(&audio_channel_mode, __ATOMIC_ACQUIRE);
+        if (vol_boost != 3 || ch_mode != 0) {
+            int16_t *fx = audio.dma_pcm[audio.blocks & 3u];
+            audio_apply_postfx(fx, dma, AUDIO_SAMPLES, vol_boost, ch_mode);
+            dma = fx;
+        }
         sceKernelDcacheWritebackRange(dma, sizeof(audio.pcm[0]));
         int ret = sceAudioSRCOutputBlocking(PSP_AUDIO_VOLUME_MAX, dma);
         if (ret < 0) { audio.error = ret; break; }
@@ -418,9 +480,16 @@ static int audio_output_thread(SceSize size, void *arg)
 static int audio_adopt_probe(const AVFormatContext *probed)
 {
     if (!probed || probed->nb_streams != audio.format->nb_streams) return 0;
-    const int index = av_find_best_stream((AVFormatContext *)probed, AVMEDIA_TYPE_AUDIO,
-                                          -1, -1, NULL, 0);
-    if (index < 0) return 0;
+    int index = -1;
+    if (audio_track_count > 0) {
+        int sel = __atomic_load_n(&audio_selected_track, __ATOMIC_ACQUIRE);
+        if (sel < 0 || sel >= audio_track_count) sel = 0;
+        index = audio_track_streams[sel];
+    } else {
+        index = av_find_best_stream((AVFormatContext *)probed, AVMEDIA_TYPE_AUDIO,
+                                    -1, -1, NULL, 0);
+    }
+    if (index < 0 || (unsigned)index >= probed->nb_streams) return 0;
     const AVStream *from = probed->streams[index];
     AVStream *to = audio.format->streams[index];
     if (to->codecpar->codec_type != AVMEDIA_TYPE_AUDIO ||
@@ -491,21 +560,41 @@ static int audio_open(const char *source, const PspVideoSource *stream,
     if (!adopted) {
         ret = avformat_find_stream_info(audio.format, NULL);
         if (ret < 0) return ret;
-        audio.stream = av_find_best_stream(audio.format, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+        audio_enumerate_tracks(audio.format);
+        if (audio_track_count > 0) {
+            int sel = __atomic_load_n(&audio_selected_track, __ATOMIC_ACQUIRE);
+            if (sel < 0 || sel >= audio_track_count) sel = 0;
+            audio.stream = audio_track_streams[sel];
+        } else {
+            audio.stream = av_find_best_stream(audio.format, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+        }
     }
     source_memory("audio_probe");
-    if (audio.stream < 0) return audio.stream;
-    WLOG_I(WLC_PLAYER, "AUDIO origin_us=%lld probe=%s", (long long)source_origin_us(audio.format),
-           adopted ? "shared" : "own");
+    if (audio.stream < 0) {
+        /* Video-only container (or no decodable audio stream): synthesize a
+         * monotonic wall clock so silent playback still paces smoothly. */
+        source_close(&audio.format, &audio.input_io);
+        audio.disabled = 1;
+        audio.first_pts_us = playback_start_ms * 1000 + video_origin_us;
+        audio.epoch_us = playback_now_us() + 200000;
+        pacer_startup_ready = 1;
+        WLOG_W(WLC_PLAYER, "AUDIO none available; running video-only clock");
+        return 0;
+    }
+    WLOG_I(WLC_PLAYER, "AUDIO origin_us=%lld probe=%s stream=%d",
+           (long long)source_origin_us(audio.format), adopted ? "shared" : "own", audio.stream);
     ret = source_start_at(audio.format, audio.stream, playback_start_ms);
     if (ret < 0) return ret;
     for (unsigned i = 0; i < audio.format->nb_streams; ++i)
         if ((int)i != audio.stream) audio.format->streams[i]->discard = AVDISCARD_ALL;
-    const AVCodec *decoder = avcodec_find_decoder_by_name("aac");
+    const AVCodecParameters *apar = audio.format->streams[audio.stream]->codecpar;
+    const AVCodec *decoder = avcodec_find_decoder(apar->codec_id);
+    if (!decoder && apar->codec_id == AV_CODEC_ID_AAC)
+        decoder = avcodec_find_decoder_by_name("aac");
     if (!decoder) return AVERROR_DECODER_NOT_FOUND;
     audio.codec = avcodec_alloc_context3(decoder);
     if (!audio.codec) return AVERROR(ENOMEM);
-    ret = avcodec_parameters_to_context(audio.codec, audio.format->streams[audio.stream]->codecpar);
+    ret = avcodec_parameters_to_context(audio.codec, apar);
     if (ret < 0) return ret;
     audio.codec->pkt_timebase = audio.format->streams[audio.stream]->time_base;
     audio.codec->thread_count = 1;
@@ -516,7 +605,7 @@ static int audio_open(const char *source, const PspVideoSource *stream,
     audio.channels = audio.codec->ch_layout.nb_channels;
     WLOG_I(WLC_PLAYER, "AUDIO codec=%s rate=%d channels=%d output_channels=2",
            decoder->name, audio.rate, audio.channels);
-    if (audio.channels != 1 && audio.channels != 2) return AVERROR(EINVAL);
+    if (audio.channels < 1 || audio.rate <= 0) return AVERROR(EINVAL);
 #if BILI_EXTENDED_FEATURES
     audio_speed_init(&audio.speed, audio.rate);
     audio.clock_speed_pct = 100;
@@ -537,6 +626,10 @@ static int audio_open(const char *source, const PspVideoSource *stream,
 
 static void audio_close(int drain)
 {
+    if (audio.disabled) {
+        audio.disabled = 0;
+        return;
+    }
     if (drain && audio.output_thread >= 0 && !audio.error && !quit_requested) {
         unsigned active_wait = 0;
         while (!quit_requested) {
@@ -592,6 +685,12 @@ static void audio_close(int drain)
 
 static int64_t audio_clock_us(void)
 {
+    if (audio.disabled) {
+        int64_t now = playback_now_us();
+        int64_t elapsed = now - (int64_t)audio.epoch_us;
+        if (elapsed < 0) elapsed = 0;
+        return audio.first_pts_us + elapsed;
+    }
 #if BILI_EXTENDED_FEATURES
     unsigned seq;
     uint64_t samples;
@@ -642,6 +741,7 @@ static int64_t audio_clock_us(void)
 }
 static int audio_playback_failed(void)
 {
+    if (audio.disabled) return 0;
     return audio.stop || audio.error;
 }
 static uint64_t audio_video_deadline(int64_t pts, AVRational timebase)

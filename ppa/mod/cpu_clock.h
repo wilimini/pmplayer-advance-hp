@@ -39,6 +39,8 @@ struct speed_setting_struct {
 extern "C" {
 #endif
 
+extern struct speed_setting_struct current_speed;
+
 //add by cooleyes 2006/12/19
 void cpu_clock_set_cpu_speed( int cpu );
 //add end

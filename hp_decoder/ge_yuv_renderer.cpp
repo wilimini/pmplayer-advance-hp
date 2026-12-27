@@ -55,23 +55,44 @@ void GeYuvRenderer::draw(const PspVideoYuvFrame& frame,
     const int scaledContentH = (tvScaleX >= 100 && tvScaleY >= 100) ? contentH : safe.h;
     const auto inner = computeYuvViewportRect(
         frame.width, frame.height, safe.w, safe.h, scaledContentH, dispAspectW, dispAspectH);
-    const int dstX0 = safe.x + inner.x;
-    const int dstY0 = safe.y + inner.y;
-    const int dstW = inner.w;
-    const int dstH = inner.h;
+    drawRect(frame, safe.x + inner.x, safe.y + inner.y, inner.w, inner.h, viewW, viewH, false);
+}
+
+void GeYuvRenderer::drawRect(const PspVideoYuvFrame& frame,
+                             int dstX0, int dstY0, int dstW, int dstH,
+                             int viewW, int viewH,
+                             bool invert180) const {
+    if (!frame.planes[0] || !frame.planes[1] || !frame.planes[2] ||
+        frame.width <= 1 || frame.height <= 1 || dstW <= 0 || dstH <= 0 ||
+        viewW <= 0 || viewH <= 0) return;
+
+    const int clipX0 = std::max(0, dstX0);
+    const int clipY0 = std::max(0, dstY0);
+    const int clipX1 = std::min(viewW, dstX0 + dstW);
+    const int clipY1 = std::min(viewH, dstY0 + dstH);
+
+    // Clear letterbox/pillarbox bars outside the (possibly inverted) visible video rect.
+    const int barX0 = invert180 ? (viewW - clipX1) : clipX0;
+    const int barX1 = invert180 ? (viewW - clipX0) : clipX1;
+    const int barY0 = invert180 ? (viewH - clipY1) : clipY0;
+    const int barY1 = invert180 ? (viewH - clipY0) : clipY1;
 
     sceGuDisable(GU_BLEND);
-    if (dstY0 > 0) {
-        fill(0, 0, viewW, dstY0, 0xff000000u);
+    if (clipX1 <= clipX0 || clipY1 <= clipY0) {
+        fill(0, 0, viewW, viewH, 0xff000000u);
+        return;
     }
-    if (dstY0 + dstH < viewH) {
-        fill(0, dstY0 + dstH, viewW, viewH - (dstY0 + dstH), 0xff000000u);
+    if (barY0 > 0) {
+        fill(0, 0, viewW, barY0, 0xff000000u);
     }
-    if (dstX0 > 0) {
-        fill(0, dstY0, dstX0, dstH, 0xff000000u);
+    if (barY1 < viewH) {
+        fill(0, barY1, viewW, viewH - barY1, 0xff000000u);
     }
-    if (dstX0 + dstW < viewW) {
-        fill(dstX0 + dstW, dstY0, viewW - (dstX0 + dstW), dstH, 0xff000000u);
+    if (barX0 > 0) {
+        fill(0, barY0, barX0, barY1 - barY0, 0xff000000u);
+    }
+    if (barX1 < viewW) {
+        fill(barX1, barY0, viewW - barX1, barY1 - barY0, 0xff000000u);
     }
 
     auto nextPow2 = [](int v) {
@@ -94,28 +115,32 @@ void GeYuvRenderer::draw(const PspVideoYuvFrame& frame,
         constexpr int stripW = 64;
 
         for (int ty = 0; ty < srcH; ty += tileStep) {
-            const int y0 = (ty == 0) ? dstY0
+            int y0 = (ty == 0) ? dstY0
                 : dstY0 + (ty * dstH + srcH - 2) / (srcH - 1);
             const int nextTy = ty + tileStep;
-            const int y1 = (nextTy >= srcH) ? (dstY0 + dstH)
+            int y1 = (nextTy >= srcH) ? (dstY0 + dstH)
                 : dstY0 + (nextTy * dstH + srcH - 2) / (srcH - 1);
+            y0 = std::max(y0, clipY0);
+            y1 = std::min(y1, clipY1);
             if (y1 <= y0) continue;
 
-            const float v0 = 0.5f + static_cast<float>(y0 - dstY0) * vScale - static_cast<float>(ty);
-            const float v1 = 0.5f + static_cast<float>(y1 - dstY0) * vScale - static_cast<float>(ty);
-            const int texH = nextPow2(std::min(512, static_cast<int>(v1) + 2));
+            const float v0 = std::max(0.0f, 0.5f + static_cast<float>(y0 - dstY0) * vScale - static_cast<float>(ty));
+            const float v1 = std::max(v0,   0.5f + static_cast<float>(y1 - dstY0) * vScale - static_cast<float>(ty));
+            const int texH = nextPow2(std::min(512, std::max(16, static_cast<int>(v1) + 2)));
 
             for (int tx = 0; tx < srcW; tx += tileStep) {
-                const int x0 = (tx == 0) ? dstX0
+                int x0 = (tx == 0) ? dstX0
                     : dstX0 + (tx * dstW + srcW - 2) / (srcW - 1);
                 const int nextTx = tx + tileStep;
-                const int x1 = (nextTx >= srcW) ? (dstX0 + dstW)
+                int x1 = (nextTx >= srcW) ? (dstX0 + dstW)
                     : dstX0 + (nextTx * dstW + srcW - 2) / (srcW - 1);
+                x0 = std::max(x0, clipX0);
+                x1 = std::min(x1, clipX1);
                 if (x1 <= x0) continue;
 
-                const float tileU0 = 0.5f + static_cast<float>(x0 - dstX0) * uScale - static_cast<float>(tx) + static_cast<float>(alignShift);
-                const float tileU1 = 0.5f + static_cast<float>(x1 - dstX0) * uScale - static_cast<float>(tx) + static_cast<float>(alignShift);
-                const int texW = nextPow2(std::min(512, static_cast<int>(tileU1) + 2));
+                const float tileU0 = std::max(0.0f, 0.5f + static_cast<float>(x0 - dstX0) * uScale - static_cast<float>(tx) + static_cast<float>(alignShift));
+                const float tileU1 = std::max(tileU0, 0.5f + static_cast<float>(x1 - dstX0) * uScale - static_cast<float>(tx) + static_cast<float>(alignShift));
+                const int texW = nextPow2(std::min(512, std::max(16, static_cast<int>(tileU1) + 2)));
 
                 const uint8_t* tilePtr = base + static_cast<size_t>(ty) * stride + tx;
                 sceGuTexImage(0, texW, texH, stride, tilePtr);
@@ -127,11 +152,16 @@ void GeYuvRenderer::draw(const PspVideoYuvFrame& frame,
                     const int sx0 = x0 + s * stripW;
                     const int sx1 = std::min(x1, sx0 + stripW);
                     const float u0 = (s == 0) ? tileU0
-                        : 0.5f + static_cast<float>(sx0 - dstX0) * uScale - static_cast<float>(tx) + static_cast<float>(alignShift);
+                        : std::max(0.0f, 0.5f + static_cast<float>(sx0 - dstX0) * uScale - static_cast<float>(tx) + static_cast<float>(alignShift));
                     const float u1 = (sx1 == x1) ? tileU1
-                        : 0.5f + static_cast<float>(sx1 - dstX0) * uScale - static_cast<float>(tx) + static_cast<float>(alignShift);
-                    verts[2 * s]     = {u0, v0, static_cast<float>(sx0), static_cast<float>(y0), 0.0f};
-                    verts[2 * s + 1] = {u1, v1, static_cast<float>(sx1), static_cast<float>(y1), 0.0f};
+                        : std::max(u0,   0.5f + static_cast<float>(sx1 - dstX0) * uScale - static_cast<float>(tx) + static_cast<float>(alignShift));
+                    if (!invert180) {
+                        verts[2 * s]     = {u0, v0, static_cast<float>(sx0), static_cast<float>(y0), 0.0f};
+                        verts[2 * s + 1] = {u1, v1, static_cast<float>(sx1), static_cast<float>(y1), 0.0f};
+                    } else {
+                        verts[2 * s]     = {u1, v1, static_cast<float>(viewW - sx1), static_cast<float>(viewH - y1), 0.0f};
+                        verts[2 * s + 1] = {u0, v0, static_cast<float>(viewW - sx0), static_cast<float>(viewH - y0), 0.0f};
+                    }
                 }
 
                 if (opA < 0) {
@@ -170,5 +200,6 @@ void GeYuvRenderer::draw(const PspVideoYuvFrame& frame,
                    clut_[1], GU_ADD, clut_[2], GU_REVERSE_SUBTRACT);
     drawPlaneTiles(frame.planes[2], frame.strides[2], frame.width / 2, frame.height / 2,
                    clut_[3], GU_ADD, clut_[4], GU_REVERSE_SUBTRACT);
+    sceGuDisable(GU_BLEND);
 }
 }

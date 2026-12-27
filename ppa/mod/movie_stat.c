@@ -465,3 +465,52 @@ void flv1_stat_save( struct flv1_play_struct *p) {
 		sceIoClose( fd );
 	}
 }
+
+
+int hp_stat_load(const char hash[16], struct movie_stat_struct *out) {
+	if (!hash || !out) return 0;
+	SceUID fd = sceIoOpen(stat_filename, PSP_O_RDONLY, 0777);
+	if (fd < 0) return 0;
+
+	struct movie_stat_struct stats[MAX_MOVIE_STAT];
+	memset(stats, 0, sizeof(stats));
+	sceIoRead(fd, stats, sizeof(stats));
+	sceIoClose(fd);
+
+	for (int i = 0; i < MAX_MOVIE_STAT; i++) {
+		if (memcmp(hash, stats[i].hash, 16) == 0) {
+			*out = stats[i];
+			return 1;
+		}
+	}
+	return 0;
+}
+
+void hp_stat_save(const struct movie_stat_struct *in) {
+	if (!in) return;
+	struct movie_stat_struct stats[MAX_MOVIE_STAT + 1];
+	memset(stats, 0, sizeof(stats));
+
+	SceUID fd = sceIoOpen(stat_filename, PSP_O_RDONLY, 0777);
+	if (fd >= 0) {
+		sceIoRead(fd, stats, MAX_MOVIE_STAT * sizeof(struct movie_stat_struct));
+		sceIoClose(fd);
+	}
+
+	fd = sceIoOpen(stat_filename, PSP_O_WRONLY | PSP_O_CREAT, 0777);
+	if (fd < 0) return;
+
+	int i;
+	for (i = 0; i < MAX_MOVIE_STAT; i++) {
+		if (memcmp(in->hash, stats[i].hash, 16) == 0) {
+			break;
+		}
+	}
+	stats[i] = *in;
+	if (i == MAX_MOVIE_STAT) {
+		sceIoWrite(fd, &stats[1], MAX_MOVIE_STAT * sizeof(struct movie_stat_struct));
+	} else {
+		sceIoWrite(fd, &stats[0], MAX_MOVIE_STAT * sizeof(struct movie_stat_struct));
+	}
+	sceIoClose(fd);
+}

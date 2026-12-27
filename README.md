@@ -5,13 +5,12 @@ A modernized fork of **PMPlayer Advance (2011)** by cooleyes, extended with **Wi
 ## What's New Over 2011 PMPlayer Advance
 
 1. **Modern PSPDEV (GCC 15) build**: Fixed legacy `-fPIC` / `-mno-crt0`, `libpng 1.6`, `ScePspDateTime`, `-fno-common`, and `-lbz2` compatibility across all original PPA libraries and modules.
-2. **WiliMini Media Engine H.264 High Profile decoder (`hp_decoder/`)**:
-   - Integrates WiliMini's `decoder/` (`libpspvideo`, `me_frame_pipeline`, `mefp_recon`, `me_avc_mc`, `vfpu_dsp`, `audio_vfpu`) and `psp-media-engine-custom-core` kernel bridge (`me_bridge_custom_core.prx`).
-   - Renders decoded `YUV420P` frames directly on PSP GE via `GeYuvRenderer` (`ppa/mod/hp_play.cpp`) with a minimal translucent playback OSD.
-3. **Automatic High Profile detection & fallback (`ppa/player.cpp`)**:
-   - Loads `me_bridge_custom_core.prx` at startup alongside `cooleyesBridge.prx`.
-   - Probes MP4 / MKV / FLV video streams (`hp_file_needs_high_profile`) and automatically routes **H.264 High Profile** (`profile_idc >= 100`) to `hp_play()`.
-   - Keeps PPA's original Sony `sceVideocodec` path for Baseline/Main streams, with automatic fallback to `hp_play()` if `sceVideocodec` rejects a file.
+2. **Unified Open Media Engine H.264 Backend (`hp_decoder/`)**:
+   - **Baseline / Main Profile H.264**: Decoded with full hardware AVC acceleration on the Media Engine via `open-psp-avc`.
+   - **High Profile H.264**: Decoded via WiliMini's hybrid Media Engine pipeline (`me_frame_pipeline` + `mefp_recon` + `me_avc_mc` hardware motion compensation + GE `YUV420P` rendering).
+   - **Resident ME Clock-RPC Support (`me_bridge_custom_core.prx`)**: Keeps the lightweight kernel Custom Core resident on the Media Engine across playback sessions with zero EDRAM backup RAM, servicing Sony `scePowerSetClockFrequency()` IPC RPCs (`cmd 0x007`, `0x187`, `0x186`, `0x183`/`0x184`) live both during playback and in PPA menus/Settings.
+3. **Full Native PMPlayer Advance Playback UX (`ppa/mod/hp_play.cpp`)**:
+   - Retains original PPA keybindings (`pad.png`), native top OSD bar (`draw_interface`), external `.srt`/`.ass`/`.ssa`/`.sub` subtitles (`gu_font` + font/border color cycling), live multi-audio-track switching (`SELECT`), volume boost (`0..6`), L/R/Stereo channel select (`×+SELECT`), aspect ratios (`START`), 100–200% zoom (`×+↑/↓`), luminosity boost (`L/R`), 180° LCD flip (`×+START`), TV-Out interlace/progressive, seamless loop (`×+R`), `moviestat.dat` resume/settings persistence, and paused PNG screenshots (`○` -> `ms0:/PICTURE/PPA/SNAPSHOT*.PNG`).
 
 ## Build
 

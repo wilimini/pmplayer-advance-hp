@@ -61,6 +61,9 @@ void mkv_stat_save( struct mkv_play_struct *p);
 void flv1_stat_load( struct flv1_play_struct *p);
 void flv1_stat_save( struct flv1_play_struct *p);
 
+int  hp_stat_load(const char hash[16], struct movie_stat_struct *out);
+void hp_stat_save(const struct movie_stat_struct *in);
+
 #ifdef __cplusplus
 }
 #endif

@@ -166,7 +166,7 @@ static int pacer_start(void)
     pacer_ready = sceKernelCreateSema("pacer_ready", 0, 0, pacer_slots + 1, NULL);
     int ret = -110;
     if (pacer_space < 0 || pacer_ready < 0) goto failed;
-    pacer_thread = sceKernelCreateThread("pts_present", pacer_worker, 0x14, 16 * 1024,
+    pacer_thread = sceKernelCreateThread("pts_present", pacer_worker, 0x14, 64 * 1024,
                                          PSP_THREAD_ATTR_USER, NULL);
     if (pacer_thread < 0) { ret = pacer_thread; goto failed; }
     ret = sceKernelStartThread(pacer_thread, 0, NULL);

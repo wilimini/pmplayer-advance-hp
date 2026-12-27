@@ -697,6 +697,7 @@ void gu_font_border_color_set( unsigned int color )
 	{
 	//if (face==0) return;
 	gufont_border_color = 0xff000000 | color;
+	cache_string[0] = '\0';
 	if (gufont_border_enable==0) return;
 
 	}
@@ -706,6 +707,7 @@ void gu_font_color_set( unsigned int color )
 	{
 	//if (face==0) return;
 	gufont_color = 0xff000000 | color;
+	cache_string[0] = '\0';
 	
 	}
 
@@ -1367,7 +1369,8 @@ void gu_font_print( int x, int y, int flags, char* s , int output_inversion)
 			memset(cache_string, 0, 2048);
 			strncpy(cache_string, s, 2047);
 			render_string(x, gu_font_height(), cache_string, flags);
-			sceKernelDcacheWritebackInvalidateAll();
+			sceKernelDcacheWritebackRange(sub_8888, DRAW_BUFFER_SIZE);
+			sceKernelDcacheWritebackRange(border_sub_8888, DRAW_BUFFER_SIZE);
 			sceGuTexFlush();
 		}
 		

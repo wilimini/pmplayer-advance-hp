@@ -55,6 +55,29 @@ typedef struct {
     int menu_value; /* Preview only; settings retain applied values until confirmation. */
 } PspVideoStatus;
 typedef struct {
+    int video_width;
+    int video_height;
+    int display_width;
+    int display_height;
+    unsigned fps_num;
+    unsigned fps_den;
+    int64_t duration_ms;
+    unsigned total_frames;
+    int audio_track_count;
+    int current_audio_track;
+    int using_open_avc;
+} PspVideoMediaInfo;
+typedef struct {
+    int request_exit;
+    int request_pause_toggle;
+    int request_seek;
+    int64_t seek_target_ms;
+    int request_audio_track; /* -1 = unchanged, >= 0 = switch to 0-based track */
+    int volume_boost;        /* 0..6 (3 = 0 dB) */
+    int audio_channel;       /* -1 = Left, 0 = Stereo, +1 = Right */
+    int loop_enabled;        /* 0 or 1 */
+} PspVideoHostAction;
+typedef struct {
     void *opaque;
     /* Called only by the presentation owner, after ME has finished the frame.
      * pixels is a PspVideoYuvFrame for YUV420P, or a 512x272 RGBA8888 image.
@@ -65,6 +88,11 @@ typedef struct {
     int (*present)(void *opaque, const void *pixels, PspVideoPixelFormat format,
                    const PspVideoStatus *status);
     void (*update_settings)(void *opaque, PspVideoSettings *settings);
+    /* Optional: called once after stream probe & decoder selection (before playback). */
+    void (*on_media_info)(void *opaque, const PspVideoMediaInfo *info);
+    /* Optional: when non-NULL, replaces built-in pc_input() inside video_cancel_thread. */
+    void (*poll_input)(void *opaque, const PspVideoStatus *status,
+                       int can_seek, PspVideoHostAction *action);
 } PspVideoPresenter;
 typedef struct {
     const char *path;     /* seekable local MP4, unused when source is set */
@@ -90,6 +118,13 @@ typedef struct {
     /* Optional host cancellation flag; remains valid until play returns.
      * Publish with an atomic store. Controller thread owns source cancellation. */
     const volatile int *cancel_requested;
+    /* Optional initial native-player state (zero-initialized defaults are safe). */
+    int initial_audio_track;   /* 0-based audio track index */
+    int initial_volume_boost;  /* 0..6 when initial_volume_set != 0; otherwise 3 */
+    int initial_volume_set;
+    int initial_audio_channel; /* -1 = Left, 0 = Stereo, +1 = Right */
+    int initial_loop;          /* 0 or 1 */
+    int keep_host_clock;       /* nonzero: let on_media_info pick clock for open-psp-avc */
 } PspVideoOptions;
 typedef enum {
     PSP_VIDEO_STAGE_NONE, PSP_VIDEO_STAGE_SETUP, PSP_VIDEO_STAGE_LOG,

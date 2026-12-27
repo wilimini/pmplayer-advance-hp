@@ -33,6 +33,8 @@ static const PspVideoPresenter *presenter;
 static int seek_requested;
 static volatile int playback_seeking;
 static volatile int seek_pending; /* re-target requested while a seek runs; guarded by controls_lock */
+static volatile int playback_loop_enabled;
+static int playback_keep_host_clock;
 static unsigned playback_seeks;
 static int native_seek_enabled;
 static int playback_skip_nonref;
@@ -124,6 +126,10 @@ const char *psp_video_stage_name(PspVideoStage stage) {
     }
 }
 static int poll_controller;
+static volatile int audio_volume_boost;
+static volatile int audio_channel_mode;
+static volatile int audio_selected_track;
+static int audio_track_count;
 static int video_cancel_thread(SceSize size, void *arg) {
     (void)size; (void)arg;
     uint64_t last_tick = 0;
@@ -132,8 +138,6 @@ static int video_cancel_thread(SceSize size, void *arg) {
             psp_video_stop();
             break;
         }
-        SceCtrlData pad = {0};
-        sceCtrlPeekBufferPositive(&pad, 1);
         /* Playback has no button input for long stretches; reset the idle
          * timers so the backlight and auto-suspend do not kick in. Paused
          * playback is left to sleep normally. */
@@ -142,6 +146,82 @@ static int video_cancel_thread(SceSize size, void *arg) {
             scePowerTick(PSP_POWER_TICK_ALL);
             last_tick = now;
         }
+        if (controls_lock >= 0 && presenter && presenter->poll_input) {
+            const int can_seek = video_stage == PSP_VIDEO_STAGE_PLAY &&
+                                 !(playback_seeking && !native_seek_enabled);
+            sceKernelWaitSema(controls_lock, 1, NULL);
+            PspVideoStatus st = {
+                controls.position_ms, controls.duration_ms, controls.preview_ms,
+                controls.paused, controls.visible, controls.seeking, controls.seekable,
+                playback_seeking, controls.menu_open, controls.menu_row, 0,
+                controls.settings, video_stage, controls.menu_value
+            };
+            sceKernelSignalSema(controls_lock, 1);
+
+            PspVideoHostAction act;
+            memset(&act, 0, sizeof(act));
+            act.request_audio_track = -1;
+            act.volume_boost = __atomic_load_n(&audio_volume_boost, __ATOMIC_ACQUIRE);
+            act.audio_channel = __atomic_load_n(&audio_channel_mode, __ATOMIC_ACQUIRE);
+            act.loop_enabled = __atomic_load_n(&playback_loop_enabled, __ATOMIC_ACQUIRE);
+
+            presenter->poll_input(presenter->opaque, &st, can_seek, &act);
+
+            int vb = act.volume_boost;
+            if (vb < 0) vb = 0; else if (vb > 6) vb = 6;
+            int ch = act.audio_channel;
+            if (ch < -1) ch = -1; else if (ch > 1) ch = 1;
+            __atomic_store_n(&audio_volume_boost, vb, __ATOMIC_RELEASE);
+            __atomic_store_n(&audio_channel_mode, ch, __ATOMIC_RELEASE);
+            __atomic_store_n(&playback_loop_enabled, act.loop_enabled ? 1 : 0, __ATOMIC_RELEASE);
+
+            if (act.request_exit) {
+                psp_video_stop();
+                break;
+            }
+
+            int do_seek = 0;
+            int chained = 0;
+            int64_t target_ms = 0;
+            sceKernelWaitSema(controls_lock, 1, NULL);
+            if (act.request_pause_toggle) {
+                pc_pause(&controls, sceKernelGetSystemTimeWide());
+            }
+            if (can_seek && act.request_audio_track >= 0 && act.request_audio_track < audio_track_count) {
+                __atomic_store_n(&audio_selected_track, act.request_audio_track, __ATOMIC_RELEASE);
+                do_seek = 1;
+                target_ms = controls.position_ms;
+            }
+            if (can_seek && act.request_seek && controls.seekable) {
+                do_seek = 1;
+                target_ms = act.seek_target_ms;
+            }
+            if (do_seek) {
+                if (target_ms < 0) target_ms = 0;
+                if (controls.duration_ms > 0 && target_ms >= controls.duration_ms)
+                    target_ms = controls.duration_ms > 1000 ? controls.duration_ms - 1000 : 0;
+                seek_target_ms = target_ms;
+                seek_paused = controls.paused;
+                seek_requested = 1;
+                if (native_seek_enabled && playback_seeking) {
+                    chained = 1;
+                    seek_pending = 1;
+                    controls.seeking = 0;
+                    controls.position_ms = seek_target_ms;
+                    controls.visible = 1;
+                }
+            }
+            sceKernelSignalSema(controls_lock, 1);
+
+            if (do_seek && !chained) {
+                if (native_seek_enabled) begin_playback_seek();
+                else psp_video_stop();
+            }
+            sceKernelDelayThreadCB(10000);
+            continue;
+        }
+        SceCtrlData pad = {0};
+        sceCtrlPeekBufferPositive(&pad, 1);
         if (controls_lock >= 0) {
             unsigned keys = 0;
             if (pad.Buttons & cancel_button) keys |= PC_BACK;
@@ -264,7 +344,7 @@ static void begin_playback_seek(void) {
 static int present_video(const void *pixels, PspVideoPixelFormat format) {
     if (!presenter || !presenter->present) return 0;
     int64_t position = playback_start_ms;
-    if (!playback_seeking && audio.rate > 0 && audio.epoch_us && audio.first_pts_us != AV_NOPTS_VALUE) {
+    if (!playback_seeking && (audio.disabled || (audio.rate > 0 && audio.epoch_us && audio.first_pts_us != AV_NOPTS_VALUE))) {
         position = (audio_clock_us() - video_origin_us) / 1000;
         if (position < playback_start_ms) position = playback_start_ms;
     }
@@ -733,6 +813,12 @@ static int run_decode(int full, char *run_path, size_t path_size, RunStats *stat
     video_index = av_find_best_stream(format, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
     if (video_index < 0) { ret = video_index; goto done; }
     video_origin_us = source_origin_us(format);
+    audio_enumerate_tracks(format);
+    if (audio_track_count > 0) {
+        int sel = __atomic_load_n(&audio_selected_track, __ATOMIC_ACQUIRE);
+        if (sel < 0 || sel >= audio_track_count)
+            __atomic_store_n(&audio_selected_track, 0, __ATOMIC_RELEASE);
+    }
     playback_metadata(format->duration == AV_NOPTS_VALUE ? 0 : format->duration / 1000,
                       !format->pb || (format->pb->seekable & AVIO_SEEKABLE_NORMAL));
     ret = source_start_at(format, video_index, playback_start_ms);
@@ -794,6 +880,48 @@ static int run_decode(int full, char *run_path, size_t path_size, RunStats *stat
         playback_diagnostic("video_codec_ready", 0);
     }
     source_memory("video_codec");
+    if (presenter && presenter->on_media_info) {
+        AVStream *vs = format->streams[video_index];
+        AVRational fr = av_guess_frame_rate(format, vs, NULL);
+        if (fr.num <= 0 || fr.den <= 0) fr = vs->avg_frame_rate;
+        if (fr.num <= 0 || fr.den <= 0) fr = vs->r_frame_rate;
+        if (fr.num <= 0 || fr.den <= 0) fr = (AVRational){30, 1};
+        const int vw = g_use_open_avc ? (int)g_open_avc.disp_w : (codec ? codec->width : vpar->width);
+        const int vh = g_use_open_avc ? (int)g_open_avc.disp_h : (codec ? codec->height : vpar->height);
+        int dw = vw, dh = vh;
+        AVRational sar = vpar->sample_aspect_ratio;
+        if (sar.num <= 0 || sar.den <= 0) sar = vs->sample_aspect_ratio;
+        if (sar.num > 0 && sar.den > 0 && sar.num != sar.den) {
+            if (sar.num > sar.den) dw = (int)((int64_t)vw * sar.num / sar.den);
+            else dh = (int)((int64_t)vh * sar.den / sar.num);
+        } else if (vw == 720 && vh == 480) {
+            dw = 853;
+        }
+        const int64_t dur_ms = (format->duration != AV_NOPTS_VALUE && format->duration > 0)
+            ? (format->duration / 1000) : 0;
+        unsigned total_frames = (vs->nb_frames > 0) ? (unsigned)vs->nb_frames : 0u;
+        if (total_frames == 0 && dur_ms > 0) {
+            total_frames = (unsigned)((uint64_t)dur_ms * (uint64_t)fr.num / (1000ULL * (uint64_t)fr.den));
+        }
+        if (total_frames == 0) total_frames = 1;
+        PspVideoMediaInfo info = {
+            .video_width = vw,
+            .video_height = vh,
+            .display_width = dw,
+            .display_height = dh,
+            .fps_num = (unsigned)fr.num,
+            .fps_den = (unsigned)fr.den,
+            .duration_ms = dur_ms,
+            .total_frames = total_frames,
+            .audio_track_count = audio_track_count,
+            .current_audio_track = __atomic_load_n(&audio_selected_track, __ATOMIC_ACQUIRE),
+            .using_open_avc = g_use_open_avc
+        };
+        presenter->on_media_info(presenter->opaque, &info);
+    }
+    if (!playback_keep_host_clock || !g_use_open_avc) {
+        scePowerSetClockFrequency(333, 333, 166);
+    }
     packet = av_packet_alloc();
     frame = av_frame_alloc();
     if (!packet || !frame) { ret = AVERROR(ENOMEM); goto done; }
@@ -1012,6 +1140,21 @@ decode_again:
                 if (ret == AVERROR_EOF) ret = 0;
             }
         }
+        if (!quit_requested && !playback_seeking && ret >= 0 &&
+            native_seek_enabled && __atomic_load_n(&playback_loop_enabled, __ATOMIC_ACQUIRE)) {
+            if (!g_use_open_avc) video_output_finish();
+            pacer_finish();
+            if (!quit_requested && !playback_seeking) {
+                sceKernelWaitSema(controls_lock, 1, NULL);
+                seek_target_ms = 0;
+                seek_paused = controls.paused;
+                seek_requested = 1;
+                sceKernelSignalSema(controls_lock, 1);
+                begin_playback_seek();
+                stats->eof = 0;
+                goto decode_again;
+            }
+        }
     }
 
 done:
@@ -1144,6 +1287,18 @@ int psp_video_play(const PspVideoOptions *options, PspVideoResult *result)
     quality_requested = 0;
     native_seek_enabled = options->backend == PSP_VIDEO_BACKEND_NATIVE_ME;
     seek_target_ms = 0;
+    playback_keep_host_clock = options->keep_host_clock != 0;
+    __atomic_store_n(&playback_loop_enabled, options->initial_loop ? 1 : 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&audio_selected_track, options->initial_audio_track >= 0 ? options->initial_audio_track : 0, __ATOMIC_RELEASE);
+    {
+        int vb = options->initial_volume_set ? options->initial_volume_boost : 3;
+        if (vb < 0) vb = 0; else if (vb > 6) vb = 6;
+        __atomic_store_n(&audio_volume_boost, vb, __ATOMIC_RELEASE);
+        int ch = options->initial_audio_channel;
+        if (ch < -1) ch = -1; else if (ch > 1) ch = 1;
+        __atomic_store_n(&audio_channel_mode, ch, __ATOMIC_RELEASE);
+    }
+    audio_track_count = 0;
     if (presenter) {
         controls_lock = sceKernelCreateSema("player_controls", 0, 1, 1, NULL);
         if (controls_lock < 0) return controls_lock;
@@ -1188,7 +1343,7 @@ int psp_video_play(const PspVideoOptions *options, PspVideoResult *result)
     av_log_set_level(AV_LOG_ERROR);
     scePowerSetClockFrequency(333, 333, 166);
     SceUID control = sceKernelCreateThread("video_cancel", video_cancel_thread,
-                                          0x12, 0x2000, PSP_THREAD_ATTR_USER, NULL);
+                                          0x12, 0x4000, PSP_THREAD_ATTR_USER, NULL);
     poll_controller = 1;
     if (control < 0) {
         poll_controller = client_playback = 0;
