@@ -21,6 +21,10 @@ int hp_me_taken_over(void);
  * High Profile (profile_idc >= 100) or otherwise requires the ME HP decoder. */
 int hp_file_needs_high_profile(const char* path);
 
+/* Fast probe: returns non-zero if the file's primary video stream is H.264
+ * (Baseline/Main -> open-psp-avc full HW, High Profile -> WiliMini HW-MC). */
+int hp_file_is_h264(const char* path);
+
 /* Plays a local media file using WiliMini's Media Engine HW-MC High Profile
  * decoder (libpspvideo + GeYuvRenderer). Returns NULL on normal exit/cancel,
  * or a static error message string on failure. */

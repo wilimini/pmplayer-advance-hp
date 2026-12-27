@@ -93,7 +93,9 @@ LIB_OBJS := \
 	$(BUILD_DIR)/open_avc_headers.o \
 	$(BUILD_DIR)/open_avc_dpb.o \
 	$(BUILD_DIR)/open_avc_slice_hw.o \
-	$(BUILD_DIR)/open_avc_core.o
+	$(BUILD_DIR)/open_avc_core.o \
+	$(BUILD_DIR)/open_avc_worker.o \
+	$(BUILD_DIR)/open_avc_bridge.o
 
 .PHONY: all clean dirs
 
@@ -199,6 +201,12 @@ $(BUILD_DIR)/open_avc_slice_hw.o: $(OPEN_AVC_ROOT)/src/avc_slice_hw.c | dirs
 
 $(BUILD_DIR)/open_avc_core.o: $(OPEN_AVC_ROOT)/src/open_avc.c | dirs
 	$(CC) $(OPEN_AVC_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/open_avc_worker.o: decoder/src/open_avc_worker.c | dirs
+	$(CC) $(OPEN_AVC_CFLAGS) -Idecoder/me -c $< -o $@
+
+$(BUILD_DIR)/open_avc_bridge.o: decoder/src/open_avc_bridge.c | dirs
+	$(CC) $(COMMON_CFLAGS) -c $< -o $@
 
 libhpdecoder.a: $(LIB_OBJS)
 	$(AR) rcs $@ $(LIB_OBJS)

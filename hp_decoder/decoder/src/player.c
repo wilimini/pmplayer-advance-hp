@@ -91,6 +91,11 @@ static void playback_metadata(int64_t duration_ms, int seekable) {
     sceKernelSignalSema(controls_lock, 1);
 }
 #include "video_output.h"
+#include "open_avc_bridge.h"
+#include "psp_device.h"
+
+static OpenAvcSession g_open_avc;
+static int g_use_open_avc;
 
 #include "psp_video.h"
 #include "source_io.h"
@@ -277,7 +282,7 @@ static int seek_in_session(AVFormatContext *format, AVCodecContext *codec,
                            AVPacket *packet, AVFrame *frame, const char *run_path) {
     /* Stop producers before retiring ME and consuming every queued frame.
      * The presentation owner keeps the last clean image on screen. */
-    int ret = video_output_finish();
+    int ret = g_use_open_avc ? 0 : video_output_finish();
     if (ret < 0) return ret;
     ret = pacer_finish();
     if (ret < 0) return ret;
@@ -292,11 +297,16 @@ static int seek_in_session(AVFormatContext *format, AVCodecContext *codec,
     sceKernelSignalSema(controls_lock, 1);
     playback_position_us = playback_start_ms * 1000;
     av_packet_unref(packet);
-    av_frame_unref(frame);
+    if (frame) av_frame_unref(frame);
     if (format->pb) { format->pb->error = 0; format->pb->eof_reached = 0; }
     ret = av_seek_frame(format, -1, playback_position_us + source_origin_us(format), AVSEEK_FLAG_BACKWARD);
     if (ret < 0) return ret;
-    avcodec_flush_buffers(codec);
+    if (g_use_open_avc) {
+        ret = open_avc_session_reset(&g_open_avc);
+        if (ret < 0) return ret;
+    } else if (codec) {
+        avcodec_flush_buffers(codec);
+    }
     ret = audio_open(video_source, audio_io_source ? audio_io_source : video_io_source,
                      audio_io_source ? NULL : format, run_path);
     if (ret < 0) return ret;
@@ -707,11 +717,10 @@ static int run_decode(int full, char *run_path, size_t path_size, RunStats *stat
         if (!pacer_records) WLOG_W(WLC_MEM, "presentation diagnostics allocation failed");
     }
     playback_diagnostic_begin(run_path);
-    video_stage = PSP_VIDEO_STAGE_ME_RENDER_INIT;
-    playback_diagnostic("video_output_init_begin", 0);
-    ret = video_output_start();
-    playback_diagnostic("video_output_init_end", ret);
-    if (ret < 0) goto done;
+    g_use_open_avc = 0;
+    memset(&g_open_avc, 0, sizeof(g_open_avc));
+    int vo_started = 0;
+    int pacer_started = 0;
 
     video_stage = PSP_VIDEO_STAGE_SOURCE;
     ret = source_open(&format, SOURCE, video_io_source, &input_io);
@@ -728,28 +737,62 @@ static int run_decode(int full, char *run_path, size_t path_size, RunStats *stat
                       !format->pb || (format->pb->seekable & AVIO_SEEKABLE_NORMAL));
     ret = source_start_at(format, video_index, playback_start_ms);
     if (ret < 0) goto done;
-    if (format->streams[video_index]->codecpar->codec_id != AV_CODEC_ID_H264) {
+    const AVCodecParameters *vpar = format->streams[video_index]->codecpar;
+    const AVRational video_tb = format->streams[video_index]->time_base;
+    if (vpar->codec_id != AV_CODEC_ID_H264) {
         ret = AVERROR_DECODER_NOT_FOUND; goto done;
     }
-    const AVCodec *decoder = avcodec_find_decoder(AV_CODEC_ID_H264);
-    if (!decoder) { ret = -3; goto done; }
-    codec = avcodec_alloc_context3(decoder);
-    if (!codec) { ret = AVERROR(ENOMEM); goto done; }
-    ret = avcodec_parameters_to_context(codec, format->streams[video_index]->codecpar);
-    if (ret < 0) goto done;
-    codec->thread_count = 1;
-    if (client_playback) codec->max_pixels = 1280 * 720;
-    codec->pkt_timebase = format->streams[video_index]->time_base;
-    stats->media_time_base = codec->pkt_timebase;
-    codec->skip_frame = playback_skip_nonref ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
-    codec->skip_loop_filter = (enum AVDiscard)PSP_SKIP_LOOP_FILTER;
+
+    /* Try open-psp-avc full ME hardware decoder for Baseline/Main streams */
+    const int is_slim = psp_device_query().model > 0;
+    if (open_avc_can_decode(vpar, is_slim)) {
+        video_stage = PSP_VIDEO_STAGE_ME_RENDER_INIT;
+        ret = pacer_start();
+        if (ret >= 0) {
+            pacer_started = 1;
+            ret = open_avc_session_open(&g_open_avc, vpar, is_slim, pacer_slots);
+            if (ret == 0) {
+                g_use_open_avc = 1;
+                stats->media_time_base = video_tb;
+                playback_diagnostic("open_avc_hw_ready", 0);
+            } else {
+                WLOG_W(WLC_PLAYER, "open_avc open failed (%d), falling back to MEFP", ret);
+                pacer_close();
+                pacer_release();
+                pacer_started = 0;
+            }
+        }
+    }
+
+    if (!g_use_open_avc) {
+        video_stage = PSP_VIDEO_STAGE_ME_RENDER_INIT;
+        playback_diagnostic("video_output_init_begin", 0);
+        ret = video_output_start();
+        playback_diagnostic("video_output_init_end", ret);
+        if (ret < 0) goto done;
+        vo_started = 1;
+
+        video_stage = PSP_VIDEO_STAGE_VIDEO_INIT;
+        const AVCodec *decoder = avcodec_find_decoder(AV_CODEC_ID_H264);
+        if (!decoder) { ret = -3; goto done; }
+        codec = avcodec_alloc_context3(decoder);
+        if (!codec) { ret = AVERROR(ENOMEM); goto done; }
+        ret = avcodec_parameters_to_context(codec, vpar);
+        if (ret < 0) goto done;
+        codec->thread_count = 1;
+        if (client_playback) codec->max_pixels = 1280 * 720;
+        codec->pkt_timebase = video_tb;
+        stats->media_time_base = codec->pkt_timebase;
+        codec->skip_frame = playback_skip_nonref ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
+        codec->skip_loop_filter = (enum AVDiscard)PSP_SKIP_LOOP_FILTER;
 #if PSP_ME_PIPELINE
-    codec->get_buffer2 = mefp_get_buffer2;
+        codec->get_buffer2 = mefp_get_buffer2;
 #endif
-    ret = avcodec_open2(codec, decoder, NULL);
-    if (ret < 0) goto done;
-    WLOG_I(WLC_PLAYER, "VIDEO width=%d height=%d refs=%d", codec->width, codec->height, codec->refs);
-    playback_diagnostic("video_codec_ready", 0);
+        ret = avcodec_open2(codec, decoder, NULL);
+        if (ret < 0) goto done;
+        WLOG_I(WLC_PLAYER, "VIDEO width=%d height=%d refs=%d", codec->width, codec->height, codec->refs);
+        playback_diagnostic("video_codec_ready", 0);
+    }
     source_memory("video_codec");
     packet = av_packet_alloc();
     frame = av_frame_alloc();
@@ -794,6 +837,81 @@ decode_again:
         if (output_count >= WARMUP_FRAMES)
             ++stats->packets;
         begin = tick_us();
+        if (g_use_open_avc) {
+            /* Open-source ME AVC ASIC full hardware decode path */
+            if (client_playback && packet->pts != AV_NOPTS_VALUE && output_count) {
+                const int speed = playback_current_speed_pct();
+                int64_t packet_us = av_rescale_q(packet->pts, video_tb, AV_TIME_BASE_Q);
+                int64_t clock_us = audio_clock_us();
+                int64_t behind_wall_us = ((clock_us - packet_us) * 100) / speed;
+                if (!catchup_to_key && behind_wall_us > 1200000) {
+                    catchup_to_key = 1;
+                    ++stats->catchup_events;
+                }
+                if (catchup_to_key) {
+                    if ((packet->flags & AV_PKT_FLAG_KEY) &&
+                        packet_us >= clock_us + (int64_t)250000 * speed / 100) {
+                        ret = open_avc_session_reset(&g_open_avc);
+                        if (ret < 0) { av_packet_unref(packet); ++stats->errors; goto done; }
+                        catchup_to_key = 0;
+                    } else {
+                        ++stats->catchup_packets;
+                        av_packet_unref(packet);
+                        continue;
+                    }
+                }
+            }
+            AVFrame *hw_frame = NULL;
+            int64_t hw_pts = AV_NOPTS_VALUE;
+            ret = open_avc_session_decode(&g_open_avc, packet, &hw_frame, &hw_pts);
+            elapsed = tick_us() - begin;
+            if (output_count >= WARMUP_FRAMES) stats->decode_us += elapsed;
+            av_packet_unref(packet);
+            if (ret < 0) { ++stats->errors; goto done; }
+            if (ret > 0 && hw_frame) {
+                const int64_t frame_us = (hw_pts == AV_NOPTS_VALUE) ? -1 :
+                    av_rescale_q(hw_pts, video_tb, AV_TIME_BASE_Q) - video_origin_us;
+                if (frame_us < 0 || frame_us >= playback_start_ms * 1000) {
+                    if (frame_us >= 0) {
+                        if (first_video_us < 0) first_video_us = frame_us;
+                        playback_position_us = frame_us;
+                    }
+                    if (hw_pts != AV_NOPTS_VALUE)
+                        presentation_pts_us = av_rescale_q(hw_pts, video_tb, AV_TIME_BASE_Q);
+                    unsigned rbegin = tick_us();
+                    ret = pacer_submit(hw_frame, 0, presentation_pts_us);
+                    if (ret >= 0) ++video_frames_queued;
+                    if (!output_count && video_io_source && video_io_source->first_frame)
+                        video_io_source->first_frame(video_io_source->opaque);
+                    const unsigned render_us = tick_us() - rbegin;
+                    if (ret < 0) {
+                        if (!playback_seeking) { ++stats->errors; goto done; }
+                        continue;
+                    }
+                    if (output_count >= WARMUP_FRAMES) {
+                        if (hw_pts != AV_NOPTS_VALUE && stats->media_boundary_pts != AV_NOPTS_VALUE)
+                            stats->media_us = av_rescale_q(hw_pts - stats->media_boundary_pts,
+                                                           stats->media_time_base, AV_TIME_BASE_Q);
+                        ++stats->frames;
+                        stats->render_us += render_us;
+                    } else {
+                        stats->media_boundary_pts = hw_pts;
+                    }
+                    ++output_count;
+                    if (output_count == WARMUP_FRAMES) *(&measure_start) = tick_us();
+                    if (!full && stats->frames >= SAMPLE_FRAMES) { ret = 0; goto done; }
+                }
+            }
+            if (client_playback) {
+                unsigned now_us = tick_us();
+                if (now_us - last_net_yield_us >= 10000u) {
+                    sceKernelRotateThreadReadyQueue(0);
+                    last_net_yield_us = tick_us();
+                }
+            }
+            continue;
+        }
+
         /* Keep I/P reconstruction, but shed B reconstruction when the packet
          * no longer has enough time before its audio-clock presentation. */
         const int speed = playback_current_speed_pct();
@@ -870,14 +988,29 @@ decode_again:
     }
 
     if (!quit_requested && stats->eof) {
-        unsigned begin = tick_us();
-        ret = avcodec_send_packet(codec, NULL);
-        if (output_count >= WARMUP_FRAMES)
-            stats->decode_us += tick_us() - begin;
-        if (ret >= 0) {
-            ret = receive_frames(codec, frame, stats, 1,
-                                 &output_count, &measure_start);
-            if (ret == AVERROR_EOF) ret = 0;
+        if (g_use_open_avc) {
+            AVFrame *hw_frame = NULL;
+            int64_t hw_pts = AV_NOPTS_VALUE;
+            while (!quit_requested && !playback_seeking &&
+                   open_avc_session_flush(&g_open_avc, &hw_frame, &hw_pts) > 0 && hw_frame) {
+                if (hw_pts != AV_NOPTS_VALUE)
+                    presentation_pts_us = av_rescale_q(hw_pts, video_tb, AV_TIME_BASE_Q);
+                ret = pacer_submit(hw_frame, 0, presentation_pts_us);
+                if (ret < 0) break;
+                ++video_frames_queued;
+                ++output_count;
+            }
+            if (ret >= 0 || ret == AVERROR_EOF) ret = 0;
+        } else {
+            unsigned begin = tick_us();
+            ret = avcodec_send_packet(codec, NULL);
+            if (output_count >= WARMUP_FRAMES)
+                stats->decode_us += tick_us() - begin;
+            if (ret >= 0) {
+                ret = receive_frames(codec, frame, stats, 1,
+                                     &output_count, &measure_start);
+                if (ret == AVERROR_EOF) ret = 0;
+            }
         }
     }
 
@@ -885,7 +1018,7 @@ done:
     if (playback_seeking && !quit_requested && ret >= 0) goto decode_again;
     source_memory("cleanup_begin");
     playback_diagnostic("cleanup_begin", ret);
-    {
+    if (vo_started) {
         unsigned begin = tick_us();
         int finish = video_output_finish();
         stats->render_us += tick_us() - begin;
@@ -904,7 +1037,7 @@ done:
         stats->errors = 1;
     if (measure_start)
         stats->measured_us = (uint64_t)(tick_us() - measure_start);
-    {
+    if (vo_started || pacer_started) {
         int finish = pacer_finish();
         playback_diagnostic("pacer_finish_end", finish);
         if (finish < 0) {
@@ -915,7 +1048,19 @@ done:
     if (pacer_warmup_us && pacer_last_us >= pacer_warmup_us)
         stats->measured_us = pacer_last_us - pacer_warmup_us;
     if (ret >= 0) video_stage = PSP_VIDEO_STAGE_CLEANUP;
-    {
+    if (g_use_open_avc || pacer_started) {
+        pacer_close();
+        int shutdown = open_avc_session_close(&g_open_avc);
+        g_use_open_avc = 0;
+        playback_diagnostic("open_avc_shutdown_end", shutdown);
+        if (shutdown < 0) {
+            playback_cleanup_error = shutdown;
+            if (ret >= 0) { ret = shutdown; video_stage = PSP_VIDEO_STAGE_CLEANUP; }
+            ++stats->errors;
+        } else {
+            pacer_release();
+        }
+    } else if (vo_started) {
         int shutdown = video_output_shutdown();
         playback_diagnostic("video_output_shutdown_end", shutdown);
         if (shutdown < 0) {

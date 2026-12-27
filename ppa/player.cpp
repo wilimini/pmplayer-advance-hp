@@ -416,8 +416,10 @@ int PmpAvcPlayer::init(char* ppaPath) {
 #ifdef DEBUG
 	pspDebugScreenPrintf("load usbhost driver...\n");
 #endif
-	// Non-fatal: PSPLink or another hostfs driver may already be resident.
-	UsbHost::loadUsbHostPrx(tempPath);
+	// Non-fatal: skip when running from host0: (PSPLink USBHostFS is already resident).
+	if (strncmp(applicationPath, "host0:", 6) != 0) {
+		UsbHost::loadUsbHostPrx(tempPath);
+	}
 #endif
 
 #ifdef ENABLE_NETHOST
@@ -1575,7 +1577,7 @@ void PmpAvcPlayer::playMovie(bool resume) {
 		if ( ft == FS_PMP_FILE )
 			return pmp_play(&currentMovie, resumeFlag, pspType, VideoMode::getTVAspectRatio(), left, top, right, bottom, VideoMode::getVideoMode() );
 		if ( ft == FS_MP4_FILE || ft == FS_MKV_FILE || ft == FS_FLV1_FILE ) {
-			if ( hp_decoder_available() && (hp_me_taken_over() || hp_file_needs_high_profile(currentMovie.movie_file)) )
+			if ( hp_decoder_available() && (hp_me_taken_over() || hp_file_is_h264(currentMovie.movie_file)) )
 				return hp_play(&currentMovie, resumeFlag, pspType, VideoMode::getTVAspectRatio(), left, top, right, bottom, VideoMode::getVideoMode() );
 			char* r = NULL;
 			if ( ft == FS_MP4_FILE )

@@ -193,6 +193,27 @@ int hp_me_taken_over(void) {
     return g_hp_me_taken_over;
 }
 
+int hp_file_is_h264(const char* path) {
+    if (!path || !path[0]) return 0;
+    AVFormatContext* fmt = nullptr;
+    if (avformat_open_input(&fmt, path, nullptr, nullptr) < 0) {
+        return 0;
+    }
+    int isH264 = 0;
+    if (avformat_find_stream_info(fmt, nullptr) >= 0) {
+        for (unsigned i = 0; i < fmt->nb_streams; ++i) {
+            const AVCodecParameters* par = fmt->streams[i]->codecpar;
+            if (par->codec_type != AVMEDIA_TYPE_VIDEO) continue;
+            if (par->codec_id == AV_CODEC_ID_H264) {
+                isH264 = 1;
+            }
+            break;
+        }
+    }
+    avformat_close_input(&fmt);
+    return isH264;
+}
+
 int hp_file_needs_high_profile(const char* path) {
     if (!path || !path[0]) return 0;
     AVFormatContext* fmt = nullptr;
