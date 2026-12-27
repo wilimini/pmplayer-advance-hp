@@ -417,15 +417,11 @@ int PmpAvcPlayer::init(char* ppaPath) {
 		return 0;
 
 #ifdef ENABLE_USBHOST
-	memset(tempPath, 0, 1024);
-	sprintf(tempPath, "%s%s", applicationPath, "usbhostfs.prx");
-#ifdef DEBUG
-	pspDebugScreenPrintf("load usbhost driver...\n");
-#endif
-	// Non-fatal: skip when running from host0: (PSPLink USBHostFS is already resident).
-	if (strncmp(applicationPath, "host0:", 6) != 0) {
-		UsbHost::loadUsbHostPrx(tempPath);
-	}
+	// Do NOT eagerly load the legacy 2008/2011 usbhostfs.prx at startup:
+	// on 6.61 CFW (ARK-5) and especially under PSPLink (even when launched
+	// from ms0:/), loading that old kernel USB driver conflicts with the
+	// active USB stack and hangs/disconnects the PSP.
+	(void)0;
 #endif
 
 #ifdef ENABLE_NETHOST
@@ -856,7 +852,7 @@ void PmpAvcPlayer::run() {
 		}
 
 
-		if (!isSuspended && ( time(NULL) - activeTime >= idleSecond) ) {
+		if (!isSuspended && !hp_me_taken_over() && ( time(NULL) - activeTime >= idleSecond) ) {
 			isSuspended = true;
 			activeTime = time(NULL);
 			scePowerRequestSuspend();
