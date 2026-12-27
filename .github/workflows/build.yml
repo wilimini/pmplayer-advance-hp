@@ -66,12 +66,14 @@ jobs:
             FFMPEG_BUILD="$PWD/build/ffmpeg-audio"
           ls -lh dist/PSP/GAME/PPA_HP/
 
-      - name: Audit ME bridge ELF
+      - name: Audit ME bridge ELF and PARAM.SFO
         shell: bash
         run: |
           export PATH="/usr/local/pspdev/bin:$PATH"
           test -f dist/PSP/GAME/PPA_HP/EBOOT.PBP
           test -f dist/PSP/GAME/PPA_HP/me_bridge_custom_core.prx
+          # Verify MEMSIZE=1 in PARAM.SFO so XMB unlocks 52 MiB Slim user RAM.
+          od -An -tx4 -j 256 -N 4 ppa/PARAM.SFO | grep -q '00000001'
           if psp-objdump -d hp_decoder/build/me_custom_core_runtime.o \
                | awk '/<meLibHandler>:/,/^$/' | grep -q 'bcc0'; then
             echo "ERROR: meLibHandler must not touch 0xbcc0" >&2
