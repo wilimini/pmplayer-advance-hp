@@ -193,10 +193,21 @@ int hp_me_taken_over(void) {
     return g_hp_me_taken_over;
 }
 
+static void formatFfmpegFileUrl(const char* path, char* out, size_t cap) {
+    if (!path || !out || cap == 0) return;
+    if (std::strncmp(path, "file:", 5) == 0) {
+        std::snprintf(out, cap, "%s", path);
+    } else {
+        std::snprintf(out, cap, "file:%s", path);
+    }
+}
+
 int hp_file_is_h264(const char* path) {
     if (!path || !path[0]) return 0;
+    char url[1024];
+    formatFfmpegFileUrl(path, url, sizeof(url));
     AVFormatContext* fmt = nullptr;
-    if (avformat_open_input(&fmt, path, nullptr, nullptr) < 0) {
+    if (avformat_open_input(&fmt, url, nullptr, nullptr) < 0) {
         return 0;
     }
     int isH264 = 0;
@@ -216,8 +227,10 @@ int hp_file_is_h264(const char* path) {
 
 int hp_file_needs_high_profile(const char* path) {
     if (!path || !path[0]) return 0;
+    char url[1024];
+    formatFfmpegFileUrl(path, url, sizeof(url));
     AVFormatContext* fmt = nullptr;
-    if (avformat_open_input(&fmt, path, nullptr, nullptr) < 0) {
+    if (avformat_open_input(&fmt, url, nullptr, nullptr) < 0) {
         return 0;
     }
     int needsHp = 0;
@@ -287,9 +300,12 @@ char* hp_play(struct movie_file_struct* movie,
     callbacks.opaque = &presenter;
     callbacks.present = presentBridge;
 
+    char fileUrl[1024];
+    formatFfmpegFileUrl(movie->movie_file, fileUrl, sizeof(fileUrl));
+
     PspVideoOptions opts{};
     opts.log_root = logRoot;
-    opts.path = movie->movie_file;
+    opts.path = fileUrl;
     opts.buffer_frames = (pspType >= 1) ? 8 : 4;
     opts.backend = PSP_VIDEO_BACKEND_NATIVE_ME;
     opts.cancel_button = PSP_VIDEO_CANCEL_CIRCLE;
