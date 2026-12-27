@@ -21,7 +21,7 @@ jobs:
         shell: sh
     steps:
       - name: Install build helpers
-        run: apk add --no-cache bash curl patch git zip
+        run: apk add --no-cache bash curl patch git zip tar zstd
 
       - name: Check out source and submodules
         uses: actions/checkout@v4
