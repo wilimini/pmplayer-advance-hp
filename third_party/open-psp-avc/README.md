@@ -21,7 +21,6 @@
 - **Zero libc / zero Sony firmware** on the ME core (`libopen_psp_avc.a` is ~49 KB)
 - **Baseline & Main Profile** H.264/AVC: both **CAVLC** (`0x0350 = 3`) and **CABAC** (`0x0350 = 2`)
 - **I, P, and B slices** with up to 3 active reference frames + 1 current frame (4 frames / 8 field slots in Slim Mode 5 EDRAM)
-- **Coexists cleanly with High Profile software/hybrid ME decoders** on the same Custom Core without Sony `me_t2img.img` EDRAM overwrite conflicts
 
 ## Build
 
