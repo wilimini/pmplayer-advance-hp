@@ -18,7 +18,7 @@ PSP_NO_CREATE_MAIN_THREAD();
 
 extern int sceSysconCtrlAvcPower(int power);
 
-static int ready, owned, poisoned, avc_powered;
+static int resident, ready, poisoned, avc_powered;
 static int ready_table;
 
 static void avc_power_on(void)
@@ -53,7 +53,7 @@ static MeJob probe;
 static MeDiagnostics diagnostics = {
     .version = ME_DIAGNOSTICS_VERSION,
     .table = -1,
-    .build = WILI_DIAGNOSTIC_BUILD " " WILI_DIAGNOSTIC_COMPILED_UTC " custom-core"
+    .build = WILI_DIAGNOSTIC_BUILD " " WILI_DIAGNOSTIC_COMPILED_UTC " custom-core-resident"
 };
 
 int meLabBackend(void) { return ME_BACKEND_CUSTOM_CORE; }
@@ -88,6 +88,30 @@ static int wait_state(unsigned state)
         sceKernelDelayThread(10);
     }
     return 0;
+}
+
+static int wait_idle(void)
+{
+    unsigned begin = sceKernelGetSystemTimeLow();
+    while (customCoreStatus().command != CORE_IDLE) {
+        if (sceKernelGetSystemTimeLow() - begin > 500000) return -2;
+        sceKernelDelayThread(10);
+    }
+    return 0;
+}
+
+int meLabSetMeClock(unsigned cpu_num, unsigned cpu_den, unsigned bus_num, unsigned bus_den)
+{
+    int k1 = pspSdkSetK1(0);
+    if (!resident || pending || poisoned || customCoreStatus().command != CORE_IDLE) {
+        pspSdkSetK1(k1);
+        return -EBUSY;
+    }
+    customCoreSetClock(cpu_num, cpu_den, bus_num, bus_den);
+    int ret = wait_idle();
+    if (ret == 0) ret = customCoreStatus().result;
+    pspSdkSetK1(k1);
+    return ret;
 }
 
 int meLabSubmit(MeJob *job)
@@ -136,71 +160,117 @@ int meLabWait(void)
 int meLabInit(uint32_t entry)
 {
     int k1 = pspSdkSetK1(0);
-    me_diagnostic(ME_DIAG_INIT, 0, ready, pending != NULL, entry);
+    me_diagnostic(ME_DIAG_INIT, 0, ready, (unsigned)resident, entry);
     if (poisoned || pending) { pspSdkSetK1(k1); return -EBUSY; }
+    if (!entry) { pspSdkSetK1(k1); return -EINVAL; }
     if (ready) { pspSdkSetK1(k1); return ready_table; }
-    int table = meCoreGetTableIdFromWitnessWord();
-    const unsigned witness = hw(ME_BRIDGE_WITNESS_ADDR);
-    diagnostics.table = table;
-    if (table != ME_CORE_IMG_TABLE && table != ME_CORE_T2_IMG_TABLE) {
-        /* Same codes as the MIST bridge: -99 unknown image, -100/-101 bl/sd image. */
-        const int ret = -100 - table;
-        me_diagnostic(ME_DIAG_PROFILE, ret, table, 0, witness);
-        pspSdkSetK1(k1); return ret;
+
+    int ret = 0;
+    if (!resident) {
+        int table = meCoreGetTableIdFromWitnessWord();
+        const unsigned witness = hw(ME_BRIDGE_WITNESS_ADDR);
+        diagnostics.table = table;
+        if (table != ME_CORE_IMG_TABLE && table != ME_CORE_T2_IMG_TABLE) {
+            /* Same codes as the MIST bridge: -99 unknown image, -100/-101 bl/sd image. */
+            ret = -100 - table;
+            me_diagnostic(ME_DIAG_PROFILE, ret, table, 0, witness);
+            pspSdkSetK1(k1); return ret;
+        }
+        me_diagnostic(ME_DIAG_PROFILE, 0, table, 0, witness);
+        avc_power_on();
+        CustomCoreBoot boot;
+        ret = customCoreStart(entry, &boot);
+        if (ret < 0) { avc_power_off(); pspSdkSetK1(k1); return ret; }
+        me_diagnostic(ME_DIAG_BOOTSTRAP, 0, boot.ram, boot.high, boot.low);
+        me_diagnostic(ME_DIAG_CORE_BOOT, 0, boot.image_bytes, entry | 0x80000000u, boot.reset);
+        ret = wait_state(CORE_READY);
+        me_diagnostic(ME_DIAG_CORE_READY, ret, customCoreStatus().state, customCoreStatus().command, 0);
+        if (ret < 0) {
+            customCoreRestore();
+            avc_power_off();
+            poisoned = 1;
+            pspSdkSetK1(k1); return ret;
+        }
+        resident = 1;
+        ready_table = table;
+    } else {
+        /* Custom Core is already resident on ME: re-enable AVC power, switch to
+         * the new worker entry, and flush ME caches so reloaded or alternate
+         * decoders (open-psp-avc <-> mefp) see fresh instructions & buffers. */
+        ret = wait_idle();
+        if (ret < 0) {
+            poisoned = 1;
+            pspSdkSetK1(k1); return ret;
+        }
+        avc_power_on();
+        customCoreSetEntry(entry);
+        customCoreSyncCache();
+        ret = wait_idle();
+        me_diagnostic(ME_DIAG_CORE_READY, ret, customCoreStatus().state,
+                      customCoreStatus().rpc_count, entry | 0x80000000u);
+        if (ret < 0) {
+            avc_power_off();
+            poisoned = 1;
+            pspSdkSetK1(k1); return ret;
+        }
     }
-    me_diagnostic(ME_DIAG_PROFILE, 0, table, 0, witness);
-    avc_power_on();
-    CustomCoreBoot boot;
-    int ret = customCoreStart(entry, &boot);
-    if (ret < 0) { avc_power_off(); pspSdkSetK1(k1); return ret; }
-    owned = 1;
-    me_diagnostic(ME_DIAG_BOOTSTRAP, 0, boot.ram, boot.high, boot.low);
-    me_diagnostic(ME_DIAG_CORE_BOOT, 0, boot.image_bytes, entry | 0x80000000u, boot.reset);
-    ret = wait_state(CORE_READY);
-    me_diagnostic(ME_DIAG_CORE_READY, ret, customCoreStatus().state, customCoreStatus().command, 0);
-    if (ret < 0) {
-        customCoreRestore();
-        avc_power_off();
-        owned = ready = 0;
-        poisoned = 1;
-        pspSdkSetK1(k1); return ret;
-    }
+
     ready = 1;
-    ready_table = table;
     diagnostic_jobs = 0;
     /* Operation zero exercises entry/return without video buffers or LUTs. */
     memset(&probe, 0, sizeof(probe));
     ret = meLabSubmit(&probe);
     if (!ret) ret = meLabWait();
     me_diagnostic(ME_DIAG_CORE_PROBE, ret, probe.done, probe.value, customCoreStatus().state);
-    if (ret < 0) { pspSdkSetK1(k1); return ret; }
+    if (ret < 0) {
+        ready = 0;
+        customCoreSetEntry(0);
+        avc_power_off();
+        pspSdkSetK1(k1); return ret;
+    }
     diagnostic_jobs = 0;
-    me_diagnostic(ME_DIAG_READY, table, 0, 0, 0);
+    me_diagnostic(ME_DIAG_READY, ready_table, (unsigned)resident, customCoreStatus().rpc_count, 0);
     pspSdkSetK1(k1);
-    return table;
+    return ready_table;
 }
 
 int meLabShutdown(void)
 {
-    me_diagnostic(ME_DIAG_SHUTDOWN, 0, ready, pending != NULL, 0);
+    me_diagnostic(ME_DIAG_SHUTDOWN, 0, ready, pending != NULL, (unsigned)resident);
     int ret = meLabWait();
     if (ret < 0) return ret;
     int k1 = pspSdkSetK1(0);
-    if (owned) {
-        customCoreStop();
-        ret = wait_state(CORE_STOPPED);
-        me_diagnostic(ME_DIAG_CORE_STOP, ret, customCoreStatus().state, customCoreStatus().command, 0);
-        if (ret < 0) {
-            poisoned = 1;
-            pspSdkSetK1(k1); return ret;
-        }
-        me_diagnostic(ME_DIAG_RESTORE_BEGIN, 0, 0, 0, 0);
-        customCoreRestore();
+    if (ready) {
+        /* Detach the user-mode worker pointer and flush ME D-cache/I-cache
+         * before turning AVC power off and returning to SC, while keeping the
+         * lightweight kernel Custom Core resident to service Sony clock RPCs. */
+        customCoreSetEntry(0);
+        customCoreSyncCache();
+        ret = wait_idle();
+        if (ret < 0) poisoned = 1;
         avc_power_off();
-        owned = ready = 0;
-        me_diagnostic(ME_DIAG_RESTORED, 0, 0, 0, 0);
+        ready = 0;
+        unsigned rpc_cnt = customCoreStatus().rpc_count;
+        me_diagnostic(ME_DIAG_RESTORED, ret, (unsigned)resident, rpc_cnt, hw(0xbfc0070cu));
     }
     pspSdkSetK1(k1);
+    return ret;
+}
+
+int module_start(SceSize args, void *argp) { (void)args; (void)argp; return 0; }
+
+int module_stop(SceSize args, void *argp)
+{
+    (void)args; (void)argp;
+    if (resident && !poisoned) {
+        if (wait_idle() == 0) {
+            customCoreSetEntry(0);
+            customCoreStop();
+            wait_state(CORE_STOPPED);
+        }
+        customCoreRestore();
+        avc_power_off();
+        resident = ready = 0;
+    }
     return 0;
 }
-int module_start(SceSize args, void *argp) { (void)args; (void)argp; return 0; }

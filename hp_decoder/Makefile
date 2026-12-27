@@ -116,7 +116,7 @@ $(BUILD_DIR)/me_custom_core_bridge.o: decoder/me/custom_core_bridge.c | dirs
 	$(CC) $(ME_BRIDGE_CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/me_custom_core_runtime.o: decoder/me/custom_core_runtime.c | dirs
-	$(CC) $(ME_BRIDGE_CFLAGS) -c $< -o $@
+	$(CC) $(ME_BRIDGE_CFLAGS) -DDISABLE_AVC_CONFIG -fno-tree-loop-distribute-patterns -fno-builtin -c $< -o $@
 
 $(BUILD_DIR)/me_wili_sys_kernel.o: platform/src/wili_sys_kernel.c | dirs
 	$(CC) $(ME_BRIDGE_CFLAGS) -c $< -o $@

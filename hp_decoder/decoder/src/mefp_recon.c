@@ -10,6 +10,7 @@
 #include "me_bridge.h"
 #include "mefp_shared.h"
 #include "me_avc_mc.h"
+#include "me_clock_rpc.h"
 #include "me_qpel_exact.h"
 
 extern void __real_ff_h264qpel_init(H264QpelContext *, int);
@@ -1198,6 +1199,7 @@ int __attribute__((noinline)) mefp_me_worker(int index, void *param)
 
     while (!q->stop || done != q->requested) {
         if (done == q->requested) {
+            me_hw_poll_sony_rpc();
             __asm__ volatile(
                 "nop; nop; nop; nop; nop; nop; nop; nop;"
                 "nop; nop; nop; nop; nop; nop; nop; nop;"
@@ -1221,6 +1223,7 @@ int __attribute__((noinline)) mefp_me_worker(int index, void *param)
         }
         __asm__ volatile("sync" ::: "memory");
         q->completed = ++done;
+        me_hw_poll_sony_rpc();
     }
 
     if (use_hw_mc)

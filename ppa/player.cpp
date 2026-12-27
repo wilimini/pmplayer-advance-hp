@@ -369,9 +369,15 @@ int PmpAvcPlayer::init(char* ppaPath) {
 	sprintf(tempPath, "%s%s", applicationPath, "me_bridge_custom_core.prx");
 	modid = m33KernelLoadModule(tempPath, 0, NULL);
 	if (modid >= 0) {
-		if (sceKernelStartModule(modid, 0, 0, &status, NULL) >= 0) {
+		int startRet = sceKernelStartModule(modid, 0, 0, &status, NULL);
+		if (startRet >= 0 ||
+		    (unsigned int)startRet == 0x8002013bu ||
+		    (unsigned int)startRet == 0x80020133u) {
 			hp_set_bridge_loaded(1);
 		}
+	} else if ((unsigned int)modid == 0x8002013au) {
+		// Already resident in kernel memory (e.g. relaunched under PSPLink).
+		hp_set_bridge_loaded(1);
 	}
 
 #ifdef DEBUG

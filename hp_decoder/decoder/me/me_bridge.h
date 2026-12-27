@@ -25,4 +25,8 @@ int meLabInit(uint32_t entry);
 int meLabSubmit(MeJob *job);
 int meLabWait(void);
 int meLabShutdown(void);
+/* Set ME private CPU (0xbc200000) and/or Bus (0xbc200004 + 0x440ff004) dividers
+ * while Custom Core is active and idle. Pass den=0 to leave that clock unchanged.
+ * Effective ME CPU = PLL * cpu_num / cpu_den; ME Bus = (PLL/2) * bus_num / bus_den. */
+int meLabSetMeClock(unsigned cpu_num, unsigned cpu_den, unsigned bus_num, unsigned bus_den);
 #endif
