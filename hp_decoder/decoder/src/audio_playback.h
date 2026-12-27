@@ -712,6 +712,71 @@ static int audio_open(const char *source, const PspVideoSource *stream,
     return audio_start_workers(run_path);
 }
 
+static int audio_can_seek_in_place(void)
+{
+    if (audio.disabled || !audio.format || !audio.codec || !audio.reserved ||
+        !audio.frame || !audio.packet)
+        return 0;
+    if (audio_track_count > 0) {
+        int sel = __atomic_load_n(&audio_selected_track, __ATOMIC_ACQUIRE);
+        if (sel < 0 || sel >= audio_track_count) sel = 0;
+        if (audio.stream != audio_track_streams[sel]) return 0;
+    }
+    return 1;
+}
+
+static void audio_stop_for_seek(void)
+{
+    audio.stop = 1;
+    if (video_io_source && video_io_source->interrupt_reads)
+        video_io_source->interrupt_reads(video_io_source->opaque, 1);
+    if (audio_io_source && audio_io_source != video_io_source && audio_io_source->interrupt_reads)
+        audio_io_source->interrupt_reads(audio_io_source->opaque, 1);
+    SceUID threads[] = {audio.decoder_thread, audio.output_thread};
+    for (unsigned i = 0; i < 2; ++i) if (threads[i] >= 0) {
+        sceKernelWaitThreadEndCB(threads[i], NULL);
+        sceKernelDeleteThread(threads[i]);
+    }
+    audio.decoder_thread = audio.output_thread = -1;
+    SceUID sems[] = {audio.space, audio.ready, audio.go};
+    for (unsigned i = 0; i < 3; ++i) if (sems[i] >= 0) sceKernelDeleteSema(sems[i]);
+    audio.space = audio.ready = audio.go = -1;
+}
+
+static int audio_resume_after_seek(const char *run_path)
+{
+    audio.stop = audio.eof = audio.input_eof = audio.error = 0;
+    audio.produced = audio.consumed = audio.fill = 0;
+    audio.epoch_us = 0;
+    audio.first_pts_us = AV_NOPTS_VALUE;
+    audio.source_samples = audio.submitted_samples = 0;
+    audio.first_output_us = audio.first_return_us = audio.last_output_us = 0;
+    audio.blocks = audio.underruns = 0;
+    audio.clock_sequence = 0;
+    audio.clock_played_samples = 0;
+    audio.clock_anchor_us = 0;
+    audio.rest_samples = 0;
+    audio.min_buffer_blocks = AUDIO_BLOCKS;
+#if BILI_EXTENDED_FEATURES
+    audio_speed_init(&audio.speed, audio.rate);
+    audio.pcm_offset = 0;
+    audio.submitted_media_milli = 0;
+    memset(audio.block_media_milli, 0, sizeof(audio.block_media_milli));
+    audio.clock_played_media_samples = 0;
+    audio.clock_speed_pct = 100;
+#endif
+    av_packet_unref(audio.packet);
+    av_frame_unref(audio.frame);
+    if (audio.format->pb) {
+        audio.format->pb->error = 0;
+        audio.format->pb->eof_reached = 0;
+    }
+    int ret = source_seek_to(audio.format, audio.stream, playback_start_ms);
+    if (ret < 0) return ret;
+    avcodec_flush_buffers(audio.codec);
+    return audio_start_workers(run_path);
+}
+
 static void audio_close(int drain)
 {
     if (audio.disabled) {

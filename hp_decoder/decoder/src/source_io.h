@@ -66,12 +66,24 @@ static void source_close(AVFormatContext **format,VideoSourceIO *reader){
 static int64_t source_origin_us(const AVFormatContext *format) {
     return format->start_time == AV_NOPTS_VALUE ? 0 : format->start_time;
 }
-static int source_start_at(AVFormatContext *format, int stream, int64_t start_ms) {
-    if (start_ms <= 0) return 0;
+static int source_seek_to(AVFormatContext *format, int stream, int64_t target_ms) {
+    if (target_ms < 0) target_ms = 0;
     if (format->pb && !(format->pb->seekable & AVIO_SEEKABLE_NORMAL))
         return AVERROR(ENOSYS);
-    const int64_t target = av_rescale_q(start_ms * 1000 + source_origin_us(format),
+    /* Matroska Cues normally index only the video track; seeking an audio
+     * stream index directly triggers a multi-second linear scan from offset 0.
+     * Seeking with stream_index=-1 jumps straight to the video Cue cluster. */
+    if (format->iformat && format->iformat->name &&
+        strstr(format->iformat->name, "matroska")) {
+        return av_seek_frame(format, -1, target_ms * 1000 + source_origin_us(format),
+                             AVSEEK_FLAG_BACKWARD);
+    }
+    const int64_t target = av_rescale_q(target_ms * 1000 + source_origin_us(format),
                                        AV_TIME_BASE_Q, format->streams[stream]->time_base);
     return av_seek_frame(format, stream, target, AVSEEK_FLAG_BACKWARD);
+}
+static int source_start_at(AVFormatContext *format, int stream, int64_t start_ms) {
+    if (start_ms <= 0) return 0;
+    return source_seek_to(format, stream, start_ms);
 }
 #endif

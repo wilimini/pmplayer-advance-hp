@@ -51,6 +51,7 @@ int psp1k_init_frame_buffer() {
 }
 
 void* psp1k_get_frame_buffer(int frame) {
+	if ( frame_buffer0 == 0 ) psp1k_init_frame_buffer();
 	switch(frame) {
 		case 0 : return frame_buffer0;
 			break;

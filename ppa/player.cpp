@@ -437,20 +437,9 @@ int PmpAvcPlayer::init(char* ppaPath) {
 	NetHost::setPrxBasePath(applicationPath);
 #endif
 
-#ifdef DEBUG
-	pspDebugScreenPrintf("malloc avc ddrtop ...\n");
-#endif
-	if( mp4_avc_init_ddrtop() != 1 ) {
-		pspDebugScreenPrintf("init fail: mp4_avc_init_ddrtop\n");
-		return 0;
-	}
-
-#ifdef DEBUG
-	pspDebugScreenPrintf("malloc psp 1k frame buffer ...\n");
-#endif
-	if (!m33IsTVOutSupported(pspType))
-		if( psp1k_init_frame_buffer() != 1 )
-			return 0;
+	// Defer legacy sceMpeg DDRTOP (2 MiB, 4 MiB-aligned) and PSP-1000 legacy
+	// frame buffers (2.23 MiB) to on-demand allocation inside legacy decoders
+	// so hp_play never wastes heap or suffers a 4 MiB alignment hole in 24 MiB mode.
 
 
 	memset(tempPath, 0, 1024);

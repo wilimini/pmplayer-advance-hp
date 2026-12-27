@@ -366,7 +366,9 @@ static int seek_in_session(AVFormatContext *format, AVCodecContext *codec,
     if (ret < 0) return ret;
     ret = pacer_finish();
     if (ret < 0) return ret;
-    audio_close(0);
+    const int keep_audio = audio_can_seek_in_place();
+    if (keep_audio) audio_stop_for_seek();
+    else audio_close(0);
     if (audio.error) return audio.error;
     if (quit_requested) return AVERROR_EXIT;
     pacer_startup_ready = 0;
@@ -387,8 +389,12 @@ static int seek_in_session(AVFormatContext *format, AVCodecContext *codec,
     } else if (codec) {
         avcodec_flush_buffers(codec);
     }
-    ret = audio_open(video_source, audio_io_source ? audio_io_source : video_io_source,
-                     (!audio_io_source || audio_track_count > 0) ? format : NULL, run_path);
+    if (keep_audio) {
+        ret = audio_resume_after_seek(run_path);
+    } else {
+        ret = audio_open(video_source, audio_io_source ? audio_io_source : video_io_source,
+                         (!audio_io_source || audio_track_count > 0) ? format : NULL, run_path);
+    }
     if (ret < 0) return ret;
     sceKernelWaitSema(controls_lock, 1, NULL);
     const int again = seek_pending;
