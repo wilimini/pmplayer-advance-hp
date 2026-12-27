@@ -69,20 +69,24 @@ uint32_t avc_edram_unit_to_uncached(const OpenAvcCtx *ctx, uint32_t units, uint3
 
 void avc_edram_fill_frame_addrs(const OpenAvcCtx *ctx, uint32_t slot_idx, OpenAvcFrame *f)
 {
-    uint32_t ye = ctx->y_base_units + (slot_idx * 2u) * ctx->y_step_units;
-    uint32_t yo = ctx->y_base_units + (slot_idx * 2u + 1u) * ctx->y_step_units;
-    uint32_t ce = ctx->c_base_units + (slot_idx * 2u) * ctx->c_step_units;
-    uint32_t co = ctx->c_base_units + (slot_idx * 2u + 1u) * ctx->c_step_units;
+    /*
+     * Slot 2*s holds top field (even rows), slot 2*s+1 holds bottom field (odd rows).
+     * Within each field slot: bank 0 = even MB columns, bank 1 = odd MB columns.
+     */
+    uint32_t yt = ctx->y_base_units + (slot_idx * 2u) * ctx->y_step_units;
+    uint32_t yb = ctx->y_base_units + (slot_idx * 2u + 1u) * ctx->y_step_units;
+    uint32_t ct = ctx->c_base_units + (slot_idx * 2u) * ctx->c_step_units;
+    uint32_t cb = ctx->c_base_units + (slot_idx * 2u + 1u) * ctx->c_step_units;
 
     f->slot_idx   = (uint8_t)slot_idx;
-    f->y_even_top = avc_edram_unit_to_uncached(ctx, ye, 0);
-    f->y_even_bot = avc_edram_unit_to_uncached(ctx, ye, 1);
-    f->y_odd_top  = avc_edram_unit_to_uncached(ctx, yo, 0);
-    f->y_odd_bot  = avc_edram_unit_to_uncached(ctx, yo, 1);
-    f->c_even_top = avc_edram_unit_to_uncached(ctx, ce, 0);
-    f->c_even_bot = avc_edram_unit_to_uncached(ctx, ce, 1);
-    f->c_odd_top  = avc_edram_unit_to_uncached(ctx, co, 0);
-    f->c_odd_bot  = avc_edram_unit_to_uncached(ctx, co, 1);
+    f->y_even_top = avc_edram_unit_to_uncached(ctx, yt, 0);
+    f->y_odd_top  = avc_edram_unit_to_uncached(ctx, yt, 1);
+    f->y_even_bot = avc_edram_unit_to_uncached(ctx, yb, 0);
+    f->y_odd_bot  = avc_edram_unit_to_uncached(ctx, yb, 1);
+    f->c_even_top = avc_edram_unit_to_uncached(ctx, ct, 0);
+    f->c_odd_top  = avc_edram_unit_to_uncached(ctx, ct, 1);
+    f->c_even_bot = avc_edram_unit_to_uncached(ctx, cb, 0);
+    f->c_odd_bot  = avc_edram_unit_to_uncached(ctx, cb, 1);
 }
 
 void avc_edram_program_dpb_regs(OpenAvcCtx *ctx, uint32_t out_slot_idx)
