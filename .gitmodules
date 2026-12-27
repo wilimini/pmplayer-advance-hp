@@ -1,0 +1,6 @@
+[submodule "third_party/psp-media-engine-custom-core"]
+	path = third_party/psp-media-engine-custom-core
+	url = https://github.com/mcidclan/psp-media-engine-custom-core.git
+[submodule "third_party/open-psp-avc"]
+	path = third_party/open-psp-avc
+	url = https://github.com/wilimini/open-psp-avc.git
