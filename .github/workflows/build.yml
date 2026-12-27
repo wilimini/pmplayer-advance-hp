@@ -1,0 +1,131 @@
+name: Build PSP Package
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container:
+      image: pspdev/pspdev:latest
+    defaults:
+      run:
+        shell: sh
+    steps:
+      - name: Install build helpers
+        run: apk add --no-cache bash curl patch git
+
+      - name: Check out source and submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Cache patched PSP FFmpeg
+        id: cache-ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/ffmpeg-install
+            build/ffmpeg-source
+            build/ffmpeg-audio
+          key: psp-ffmpeg-${{ hashFiles('scripts/build_ffmpeg.sh', 'hp_decoder/ffmpeg_recipe/**') }}
+
+      - name: Build patched PSP FFmpeg
+        if: steps.cache-ffmpeg.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          export PSPDEV=/usr/local/pspdev
+          export PATH="$PSPDEV/bin:$PATH"
+          bash scripts/build_ffmpeg.sh
+
+      - name: Build and package PPA_HP
+        shell: bash
+        run: |
+          export PSPDEV=/usr/local/pspdev
+          export PATH="$PSPDEV/bin:$PATH"
+          psp-gcc --version
+          make libs
+          make -C hp_decoder -j"$(nproc)" \
+            FFMPEG_PREFIX="$PWD/build/ffmpeg-install" \
+            FFMPEG_SOURCE="$PWD/build/ffmpeg-source" \
+            FFMPEG_BUILD="$PWD/build/ffmpeg-audio"
+          make -C ppa -f Makefile.3xx -j"$(nproc)" \
+            FFMPEG_PREFIX="$PWD/build/ffmpeg-install"
+          make package \
+            FFMPEG_PREFIX="$PWD/build/ffmpeg-install" \
+            FFMPEG_SOURCE="$PWD/build/ffmpeg-source" \
+            FFMPEG_BUILD="$PWD/build/ffmpeg-audio"
+          ls -lh dist/PSP/GAME/PPA_HP/
+
+      - name: Audit ME bridge ELF
+        shell: bash
+        run: |
+          export PATH="/usr/local/pspdev/bin:$PATH"
+          test -f dist/PSP/GAME/PPA_HP/EBOOT.PBP
+          test -f dist/PSP/GAME/PPA_HP/me_bridge_custom_core.prx
+          if psp-objdump -d hp_decoder/build/me_custom_core_runtime.o \
+               | awk '/<meLibHandler>:/,/^$/' | grep -q 'bcc0'; then
+            echo "ERROR: meLibHandler must not touch 0xbcc0" >&2
+            exit 1
+          fi
+
+      - name: Create release archive and checksum
+        shell: bash
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="$GITHUB_REF_NAME"
+          elif [[ -n "$PR_NUMBER" ]]; then
+            VERSION="pr-$PR_NUMBER"
+          else
+            VERSION="${GITHUB_SHA:0:8}"
+          fi
+          mkdir -p artifacts
+          ARCHIVE="PPA_HP-${VERSION}.zip"
+          (cd dist/PSP/GAME && python3 -m zipfile -c "$GITHUB_WORKSPACE/artifacts/$ARCHIVE" PPA_HP)
+          (cd artifacts && sha256sum "$ARCHIVE" > "$ARCHIVE.sha256")
+          ls -lh artifacts/
+
+      - name: Upload PSP package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PPA_HP-build
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: PPA_HP-build
+          path: artifacts
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: PMPlayer Advance HP ${{ github.ref_name }}
+          draft: false
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            artifacts/*.zip
+            artifacts/*.sha256
