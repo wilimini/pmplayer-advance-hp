@@ -18,10 +18,6 @@ A modernized fork of **PMPlayer Advance (2011)** by cooleyes for the Sony PlaySt
   - Full AVC ASIC hardware decode on the Media Engine (CAVLC & CABAC, I/P/B slices, weighted prediction, in-loop deblocking) with zero Sony `me_t2img.img` dependency.
 - **H.264 High Profile Playback** via WiliMini's hybrid ME pipeline (`mefp`):
   - SC entropy decoding + ME hardware motion compensation (`me_avc_mc`) + GE `YUV420P` rendering — plays modern High Profile MP4/MKV/FLV videos that stock PSP firmware rejects.
-- **Resident ME Clock-RPC Support (`me_bridge_custom_core.prx`)**:
-  - Keeps the lightweight kernel Custom Core resident on ME across playback sessions with zero EDRAM backup RAM, servicing Sony `scePowerSetClockFrequency()` IPC RPCs live both during playback and inside PPA Settings (`66 / 120 / 133 / 222 / 266 / 333 MHz`).
-- **Full Native PMPlayer Advance Playback Experience (`ppa/mod/hp_play.cpp`)**:
-  - Native top OSD bar (`draw_interface`), external `.srt` / `.ass` / `.ssa` / `.sub` subtitles (`gu_font` + color cycling), live multi-audio-track switching, volume boost (`0..6`), L/R/Stereo channel select, aspect ratios, 100–200% zoom, additive luminosity boost, 180° LCD flip, TV-Out interlace/progressive, seamless loop, `moviestat.dat` resume/settings persistence, and paused PNG screenshots (`ms0:/PICTURE/PPA/SNAPSHOT*.PNG`).
 - **Modern PSPDEV (GCC 15) Build**:
   - Updated all original 2011 libraries (`libmp4info`, `libmkvinfo`, `libflv1info`, `libflv2mpeg4`, `opencore-amr`, `miniconv`, `i18n`) for modern `pspdev/pspdev`.
 

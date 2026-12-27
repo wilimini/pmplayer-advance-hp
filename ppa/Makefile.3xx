@@ -74,3 +74,14 @@ PSP_EBOOT_PIC1 = icon/bg3.png
 PSPSDK=$(shell psp-config --pspsdk-path)
 include $(PSPSDK)/lib/build.mak
 #include build.mak
+
+version.h:
+	@printf '%s\n' \
+		'#ifndef __PPA_VERSION__' \
+		'#define __PPA_VERSION__' \
+		'#define PPA_NAME "PMPlayer Advance HP"' \
+		"#define PPA_VERSION \"Version 3.1.5 HP Built($$(date +%Y%m%d))\"" \
+		'#define PPA_COPYRIGHT "Copyright(C) cooleyes / WiliMini"' \
+		'#endif' > $@
+
+versiondialog.o: version.h
