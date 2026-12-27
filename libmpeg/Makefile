@@ -7,8 +7,10 @@ MPEG_OBJS = sceMpeg.o sceMpeg_0000.o sceMpeg_0001.o sceMpeg_0002.o sceMpeg_0003.
 	sceMpeg_0029.o sceMpeg_0030.o sceMpeg_0031.o sceMpeg_0032.o sceMpeg_0033.o sceMpeg_0034.o \
 	sceMpeg_0035.o sceMpeg_0036.o sceMpeg_0037.o sceMpeg_0038.o sceMpeg_0039.o
 
-%.o: sceMpeg.S
+$(MPEG_OBJS): %.o: sceMpeg.S
 	psp-gcc -g -O2 -G0 -Wall -I${PSPSDK}/include -DF_$* $< -c -o $@
+
+.DEFAULT_GOAL := all
 
 all: $(MPEG_OBJS)
 	psp-ar cru ../libpspmpeg.a $(MPEG_OBJS)
