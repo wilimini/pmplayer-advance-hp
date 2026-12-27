@@ -199,6 +199,11 @@ static int audio_convert(const AVFrame *frame)
                     sample = ((const int32_t *)frame->extended_data[source_ch])[i + j] >> 16;
                 } else if (frame->format == AV_SAMPLE_FMT_S16P) {
                     sample = ((const int16_t *)frame->extended_data[source_ch])[i + j];
+                } else if (frame->format == AV_SAMPLE_FMT_S16) {
+                    sample = ((const int16_t *)frame->data[0])[(i + j) * audio.channels + source_ch];
+                } else if (frame->format == AV_SAMPLE_FMT_FLT) {
+                    float value = ((const float *)frame->data[0])[(i + j) * audio.channels + source_ch] * 32768.0f;
+                    sample = value >= 32767.0f ? 32767 : value <= -32768.0f ? -32768 : (int)value;
                 } else return AVERROR(ENOSYS);
                 dst[j * 2 + ch] = sample;
             }
@@ -545,6 +550,15 @@ static int audio_open(const char *source, const PspVideoSource *stream,
     audio.decoder_thread = audio.output_thread = -1;
     audio.first_pts_us = AV_NOPTS_VALUE;
     audio.min_buffer_blocks = AUDIO_BLOCKS;
+    if (probed && audio_track_count == 0) {
+        audio.stream = -1;
+        audio.disabled = 1;
+        audio.first_pts_us = playback_start_ms * 1000 + video_origin_us;
+        audio.epoch_us = playback_now_us() + 200000;
+        pacer_startup_ready = 1;
+        WLOG_W(WLC_PLAYER, "AUDIO none available; running video-only clock");
+        return 0;
+    }
     int ret = source_open(&audio.format, source, stream, &audio.input_io);
     if (ret < 0) return ret;
     source_memory("audio_source");
@@ -619,7 +633,19 @@ static int audio_open(const char *source, const PspVideoSource *stream,
             break;
         sceKernelDelayThread(100000);
     }
-    if (ret < 0) return ret;
+    if (ret < 0) {
+        WLOG_W(WLC_PLAYER, "AUDIO SRC reserve failed (0x%08x rate=%d); running video-only clock",
+               (unsigned)ret, audio.rate);
+        av_packet_free(&audio.packet);
+        av_frame_free(&audio.frame);
+        avcodec_free_context(&audio.codec);
+        source_close(&audio.format, &audio.input_io);
+        audio.disabled = 1;
+        audio.first_pts_us = playback_start_ms * 1000 + video_origin_us;
+        audio.epoch_us = playback_now_us() + 200000;
+        pacer_startup_ready = 1;
+        return 0;
+    }
     audio.reserved = 1;
     return audio_start_workers(run_path);
 }

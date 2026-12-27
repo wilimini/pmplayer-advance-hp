@@ -56,8 +56,8 @@ cd "$OBJ_DIR"
   --disable-programs --disable-doc --disable-debug --disable-network \
   --disable-avdevice --disable-avfilter --disable-postproc \
   --disable-swscale --disable-swresample --disable-pthreads \
-  --disable-everything --enable-decoder=h264,aac --enable-parser=h264 \
-  --enable-demuxer=mov,matroska,flv --enable-protocol=file \
+  --disable-everything --enable-decoder=h264,aac,mp3,mp2,ac3,vorbis,pcm_s16le,pcm_s16be \
+  --enable-parser=h264 --enable-demuxer=mov,matroska,flv --enable-protocol=file \
   --extra-cflags="-O3 -G0 -Wno-error=incompatible-pointer-types -DPSP_CABAC_MOVN=1" \
   --extra-ldflags="-G0" --pkg-config=/usr/bin/false
 

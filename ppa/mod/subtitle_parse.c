@@ -73,11 +73,13 @@ void subtitle_frame_safe_constructor(struct subtitle_frame_struct *p)
 
 void subtitle_frame_safe_destructor(struct subtitle_frame_struct *p)
 	{
-		if (p->next != 0) subtitle_frame_safe_destructor(p->next);
-		p->next = 0;
-		p->prev = 0;
-		free_64( p );
-		p = 0;
+		while (p != 0) {
+			struct subtitle_frame_struct *next = p->next;
+			p->next = 0;
+			p->prev = 0;
+			free_64( p );
+			p = next;
+		}
 	}
 
 
