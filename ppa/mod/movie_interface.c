@@ -126,10 +126,10 @@ static void draw_time(unsigned long long frame_number, unsigned long long number
 	#define time_y5  5
 	//add end 
 
-	unsigned long long seconds = frame_number * scale / rate;
+	unsigned long long seconds = rate ? ((unsigned long long)frame_number * (unsigned long long)scale / rate) : 0;
 	
 	//add by cooleyes 2006/12/11
-	unsigned long long all_seconds = number_of_frames * scale / rate;
+	unsigned long long all_seconds = rate ? ((unsigned long long)number_of_frames * (unsigned long long)scale / rate) : 0;
 	//add end
 
 	copy_number(seconds % 60, time_x2, time_y2, 99);
@@ -158,7 +158,10 @@ static void draw_progress(unsigned int number_of_frames, unsigned int frame_numb
 	#define background_color 0xff000000
 	#define foreground_color 0xffffffff
 
-	unsigned int progress = progress_width * frame_number / number_of_frames;
+	unsigned int progress = number_of_frames
+		? (unsigned int)((unsigned long long)progress_width * (unsigned long long)frame_number / number_of_frames)
+		: 0;
+	if (progress > progress_width) progress = progress_width;
 
 	unsigned int *destination = (unsigned int *) background_8888;
 

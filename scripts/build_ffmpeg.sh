@@ -40,6 +40,7 @@ PATCHES=(
   "$PATCH_ROOT/ffmpeg/0004-psp-me-frame-pipeline.patch"
   "$PATCH_ROOT/ffmpeg/0005-psp-mov-prune-consumed-fragments.patch"
   "$PATCH_ROOT/ffmpeg/0007-psp-sc-cabac-and-cache-opt.patch"
+  "$PATCH_ROOT/ffmpeg/0008-psp-mov-index-filter.patch"
 )
 
 for p in "${PATCHES[@]}"; do

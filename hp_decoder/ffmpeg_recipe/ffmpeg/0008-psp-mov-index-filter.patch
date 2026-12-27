@@ -1,0 +1,38 @@
+--- a/libavformat/isom.h
++++ b/libavformat/isom.h
+@@ -328,6 +328,7 @@ typedef struct MOVContext {
+     } *avif_info;
+     int avif_info_size;
+     int interleaved_read;
++    int index_filter;
+ } MOVContext;
+ 
+ int ff_mp4_read_descr_len(AVIOContext *pb);
+--- a/libavformat/mov.c
++++ b/libavformat/mov.c
+@@ -4214,8 +4214,16 @@ static void mov_build_index(MOVContext *mov, AVStream *st)
+     uint64_t stream_size = 0;
+     MOVCtts *ctts_data_old = sc->ctts_data;
+     unsigned int ctts_count_old = sc->ctts_count;
++    int ret;
+ 
+-    int ret = build_open_gop_key_points(st);
++    if ((mov->index_filter == 1 && st->codecpar->codec_type != AVMEDIA_TYPE_VIDEO) ||
++        (mov->index_filter == 2 && st->codecpar->codec_type != AVMEDIA_TYPE_AUDIO)) {
++        av_freep(&sc->ctts_data);
++        sc->ctts_count = 0;
++        return;
++    }
++
++    ret = build_open_gop_key_points(st);
+     if (ret < 0)
+         return;
+ 
+@@ -9410,6 +9418,7 @@ static const AVOption mov_options[] = {
+         {.i64 = 0}, 0, 1, FLAGS },
+     { "max_stts_delta", "treat offsets above this value as invalid", OFFSET(max_stts_delta), AV_OPT_TYPE_INT, {.i64 = UINT_MAX-48000*10 }, 0, UINT_MAX, .flags = AV_OPT_FLAG_DECODING_PARAM },
+     { "interleaved_read", "Interleave packets from multiple tracks at demuxer level", OFFSET(interleaved_read), AV_OPT_TYPE_BOOL, {.i64 = 1 }, 0, 1, .flags = AV_OPT_FLAG_DECODING_PARAM },
++    { "index_filter", "Build sample index only for one media type (0=all, 1=video, 2=audio)", OFFSET(index_filter), AV_OPT_TYPE_INT, {.i64 = 0 }, 0, 2, .flags = AV_OPT_FLAG_DECODING_PARAM },
+ 
+     { NULL },
+ };

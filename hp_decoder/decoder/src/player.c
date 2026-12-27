@@ -388,7 +388,7 @@ static int seek_in_session(AVFormatContext *format, AVCodecContext *codec,
         avcodec_flush_buffers(codec);
     }
     ret = audio_open(video_source, audio_io_source ? audio_io_source : video_io_source,
-                     audio_io_source ? NULL : format, run_path);
+                     (!audio_io_source || audio_track_count > 0) ? format : NULL, run_path);
     if (ret < 0) return ret;
     sceKernelWaitSema(controls_lock, 1, NULL);
     const int again = seek_pending;
@@ -803,9 +803,18 @@ static int run_decode(int full, char *run_path, size_t path_size, RunStats *stat
     int pacer_started = 0;
 
     video_stage = PSP_VIDEO_STAGE_SOURCE;
-    ret = source_open(&format, SOURCE, video_io_source, &input_io);
+    ret = source_open_filtered(&format, SOURCE, video_io_source, &input_io, 1);
     if (ret < 0) goto done;
     source_memory("video_source");
+    /* When mov index_filter=1 skipped non-video sample indexes, discard
+     * non-video streams before probing so avformat_find_stream_info finishes
+     * immediately without waiting for audio packets (stsd/esds already filled
+     * audio codecpar). */
+    if (format->iformat && format->iformat->name && strstr(format->iformat->name, "mov")) {
+        for (unsigned i = 0; i < format->nb_streams; ++i)
+            if (format->streams[i]->codecpar->codec_type != AVMEDIA_TYPE_VIDEO)
+                format->streams[i]->discard = AVDISCARD_ALL;
+    }
     ret = avformat_find_stream_info(format, NULL);
     if (ret < 0) goto done;
     source_memory("video_probe");
@@ -929,7 +938,7 @@ static int run_decode(int full, char *run_path, size_t path_size, RunStats *stat
     diagnostic_audio_valid = 1;
     video_stage = PSP_VIDEO_STAGE_AUDIO_INIT;
     ret = audio_open(SOURCE, audio_io_source ? audio_io_source : video_io_source,
-                     audio_io_source ? NULL : format, run_path);
+                     (!audio_io_source || audio_track_count > 0) ? format : NULL, run_path);
     source_memory("audio_init_end");
     playback_diagnostic("audio_init_end", ret);
     if (ret < 0) goto done;

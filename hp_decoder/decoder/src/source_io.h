@@ -28,22 +28,36 @@ static int64_t source_seek(void *opaque,int64_t offset,int whence){
     if(base<0 || offset < -base || offset>reader->source->size-base)return AVERROR(EINVAL);
     return reader->offset=base+offset;
 }
-static int source_open(AVFormatContext **format,const char *path,const PspVideoSource *source,VideoSourceIO *reader){
+static int source_open_filtered(AVFormatContext **format,const char *path,const PspVideoSource *source,VideoSourceIO *reader,int index_filter){
     memset(reader,0,sizeof(*reader));
     reader->source=source;
-    if(!source)return avformat_open_input(format,path,NULL,NULL);
+    AVDictionary *opts=NULL;
+    if(index_filter>0)av_dict_set_int(&opts,"index_filter",index_filter,0);
+    /* Disable mov_fix_index() power-of-2 index duplication on long MP4s
+     * (single-entry elst time_offset/AAC start_pad still runs in mov_build_index). */
+    av_dict_set(&opts,"advanced_editlist","0",0);
+    if(!source){
+        int ret=avformat_open_input(format,path,NULL,&opts);
+        av_dict_free(&opts);
+        return ret;
+    }
     *format=avformat_alloc_context();
     uint8_t *buffer=av_malloc(32768);
-    if(!*format || !buffer){av_free(buffer);avformat_free_context(*format);*format=NULL;return AVERROR(ENOMEM);}
+    if(!*format || !buffer){av_dict_free(&opts);av_free(buffer);avformat_free_context(*format);*format=NULL;return AVERROR(ENOMEM);}
     reader->io=avio_alloc_context(buffer,32768,0,reader,source_read,NULL,source->size < 0 ? NULL : source_seek);
-    if(!reader->io){av_free(buffer);avformat_free_context(*format);*format=NULL;return AVERROR(ENOMEM);}
+    if(!reader->io){av_dict_free(&opts);av_free(buffer);avformat_free_context(*format);*format=NULL;return AVERROR(ENOMEM);}
     if(source->size < 0) {
         reader->io->seekable=0;
         (*format)->probesize=256*1024;
         (*format)->max_analyze_duration=500000;
     }
     (*format)->pb=reader->io;(*format)->flags|=AVFMT_FLAG_CUSTOM_IO;
-    return avformat_open_input(format,NULL,NULL,NULL);
+    int ret=avformat_open_input(format,NULL,NULL,&opts);
+    av_dict_free(&opts);
+    return ret;
+}
+static inline int source_open(AVFormatContext **format,const char *path,const PspVideoSource *source,VideoSourceIO *reader){
+    return source_open_filtered(format,path,source,reader,0);
 }
 static void source_close(AVFormatContext **format,VideoSourceIO *reader){
     avformat_close_input(format);

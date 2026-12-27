@@ -106,6 +106,10 @@ ExternalProject_Add(psp_ffmpeg
             "-DSOURCE_DIR=${BILI_FFMPEG_SOURCE_DIR}"
             "-DPATCH_FILES=${CMAKE_SOURCE_DIR}/patches/ffmpeg/0007-psp-sc-cabac-and-cache-opt.patch"
             -P "${CMAKE_SOURCE_DIR}/cmake/ApplyPatch.cmake"
+        COMMAND "${CMAKE_COMMAND}"
+            "-DSOURCE_DIR=${BILI_FFMPEG_SOURCE_DIR}"
+            "-DPATCH_FILES=${CMAKE_SOURCE_DIR}/patches/ffmpeg/0008-psp-mov-index-filter.patch"
+            -P "${CMAKE_SOURCE_DIR}/cmake/ApplyPatch.cmake"
         CONFIGURE_COMMAND <SOURCE_DIR>/configure
             --prefix=${PSP_FFMPEG_PREFIX}
             --enable-cross-compile --target-os=none --arch=mips --cpu=allegrex
@@ -113,8 +117,8 @@ ExternalProject_Add(psp_ffmpeg
             --disable-programs --disable-doc --disable-debug --disable-network
             --disable-avdevice --disable-avfilter --disable-postproc
             --disable-swscale --disable-swresample --disable-pthreads
-            --disable-everything --enable-decoder=h264,aac --enable-parser=h264
-            --enable-demuxer=mov,flv --enable-protocol=file
+            --disable-everything --enable-decoder=h264,aac,mp3,mp2,ac3,vorbis,pcm_s16le,pcm_s16be
+            --enable-parser=h264 --enable-demuxer=mov,matroska,flv --enable-protocol=file
             "--extra-cflags=-O3 -G0 -Wno-error=incompatible-pointer-types -DPSP_CABAC_MOVN=${_psp_cabac_movn}"
             --extra-ldflags=-G0 --pkg-config=/usr/bin/false
         BUILD_COMMAND "${CMAKE_MAKE_PROGRAM}" -j4

@@ -268,7 +268,7 @@ public:
     void pollInput(const PspVideoStatus* status, int canSeek, PspVideoHostAction* action) {
         if (!status || !action) return;
         SceCtrlData pad{};
-        sceCtrlPeekBufferPositive(&pad, 1);
+        sceCtrlReadBufferPositive(&pad, 1);
         const uint32_t buttons = pad.Buttons;
         const uint64_t now = sceKernelGetSystemTimeWide();
 
@@ -888,6 +888,150 @@ bool checkMeResidentActive() {
     return (best->result == 0 && best->a != 0);
 }
 
+inline const char* stripFileScheme(const char* path) {
+    if (!path) return "";
+    return (std::strncmp(path, "file:", 5) == 0) ? (path + 5) : path;
+}
+
+// 64-bit sceIo-backed PspVideoSource so files > 2 GiB (up to 4 GiB FAT32)
+// open and seek cleanly despite PSP newlib's 32-bit off_t / lseek().
+class SceIoFileSource {
+public:
+    SceIoFileSource() = default;
+    ~SceIoFileSource() { close(); }
+
+    SceIoFileSource(const SceIoFileSource&) = delete;
+    SceIoFileSource& operator=(const SceIoFileSource&) = delete;
+
+    bool open(const char* path) {
+        close();
+        const char* raw = stripFileScheme(path);
+        if (!raw || !raw[0]) return false;
+        fd_ = sceIoOpen(raw, PSP_O_RDONLY, 0);
+        if (fd_ < 0) return false;
+        const SceOff end = sceIoLseek(fd_, 0, PSP_SEEK_END);
+        if (end <= 0 || sceIoLseek(fd_, 0, PSP_SEEK_SET) < 0) {
+            close();
+            return false;
+        }
+        size_ = static_cast<int64_t>(end);
+        curPos_ = 0;
+        src_.opaque = this;
+        src_.size = size_;
+        src_.read_at = &SceIoFileSource::readAt;
+        return true;
+    }
+
+    void close() {
+        if (fd_ >= 0) {
+            sceIoClose(fd_);
+            fd_ = -1;
+        }
+        size_ = 0;
+        curPos_ = 0;
+    }
+
+    bool valid() const { return fd_ >= 0 && size_ > 0; }
+    const PspVideoSource* ptr() const { return valid() ? &src_ : nullptr; }
+
+    int readAtOffset(int64_t offset, uint8_t* buffer, int bytes) {
+        if (fd_ < 0 || !buffer || bytes <= 0) return -1;
+        if (offset < 0 || offset >= size_) return 0;
+        if (offset != curPos_) {
+            const SceOff pos = sceIoLseek(fd_, static_cast<SceOff>(offset), PSP_SEEK_SET);
+            if (pos < 0) return -1;
+            curPos_ = static_cast<int64_t>(pos);
+        }
+        const int n = sceIoRead(fd_, buffer, bytes);
+        if (n > 0) curPos_ += n;
+        return n;
+    }
+
+    int64_t size() const { return size_; }
+
+private:
+    static int readAt(void* opaque, int64_t offset, void* buffer, int bytes) {
+        return static_cast<SceIoFileSource*>(opaque)->readAtOffset(
+            offset, static_cast<uint8_t*>(buffer), bytes);
+    }
+
+    SceUID fd_ = -1;
+    int64_t size_ = 0;
+    int64_t curPos_ = 0;
+    PspVideoSource src_{};
+};
+
+struct ProbeIoContext {
+    SceIoFileSource file;
+    int64_t offset = 0;
+    AVIOContext* avio = nullptr;
+
+    static int readPacket(void* opaque, uint8_t* buf, int size) {
+        auto* ctx = static_cast<ProbeIoContext*>(opaque);
+        const int n = ctx->file.readAtOffset(ctx->offset, buf, size);
+        if (n > 0) {
+            ctx->offset += n;
+            return n;
+        }
+        return (n == 0) ? AVERROR_EOF : AVERROR(EIO);
+    }
+
+    static int64_t seekPacket(void* opaque, int64_t offset, int whence) {
+        auto* ctx = static_cast<ProbeIoContext*>(opaque);
+        if (whence == AVSEEK_SIZE) return ctx->file.size();
+        whence &= ~AVSEEK_FORCE;
+        const int64_t base = (whence == SEEK_SET) ? 0
+                           : (whence == SEEK_CUR) ? ctx->offset
+                           : (whence == SEEK_END) ? ctx->file.size()
+                           : -1;
+        if (base < 0 || offset < -base || offset > ctx->file.size() - base)
+            return AVERROR(EINVAL);
+        ctx->offset = base + offset;
+        return ctx->offset;
+    }
+
+    bool openFormat(const char* path, AVFormatContext** fmtOut) {
+        *fmtOut = nullptr;
+        if (!file.open(path)) return false;
+        AVFormatContext* fmt = avformat_alloc_context();
+        uint8_t* buf = static_cast<uint8_t*>(av_malloc(32768));
+        if (!fmt || !buf) {
+            av_free(buf);
+            avformat_free_context(fmt);
+            return false;
+        }
+        avio = avio_alloc_context(buf, 32768, 0, this, &ProbeIoContext::readPacket,
+                                  nullptr, &ProbeIoContext::seekPacket);
+        if (!avio) {
+            av_free(buf);
+            avformat_free_context(fmt);
+            return false;
+        }
+        fmt->pb = avio;
+        fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
+        AVDictionary* opts = nullptr;
+        av_dict_set_int(&opts, "index_filter", 1, 0);
+        av_dict_set(&opts, "advanced_editlist", "0", 0);
+        const int rc = avformat_open_input(&fmt, nullptr, nullptr, &opts);
+        av_dict_free(&opts);
+        if (rc < 0) {
+            closeFormat(&fmt);
+            return false;
+        }
+        *fmtOut = fmt;
+        return true;
+    }
+
+    void closeFormat(AVFormatContext** fmtOut) {
+        if (fmtOut && *fmtOut) avformat_close_input(fmtOut);
+        if (avio) {
+            av_freep(&avio->buffer);
+            avio_context_free(&avio);
+        }
+        file.close();
+    }
+};
+
 } // namespace
 
 extern "C" {
@@ -928,11 +1072,15 @@ static void formatFfmpegFileUrl(const char* path, char* out, size_t cap) {
 
 int hp_file_is_h264(const char* path) {
     if (!path || !path[0]) return 0;
-    char url[1024];
-    formatFfmpegFileUrl(path, url, sizeof(url));
+    ProbeIoContext probe{};
     AVFormatContext* fmt = nullptr;
-    if (avformat_open_input(&fmt, url, nullptr, nullptr) < 0) {
-        return 0;
+    bool customIo = probe.openFormat(path, &fmt);
+    if (!customIo) {
+        char url[1024];
+        formatFfmpegFileUrl(path, url, sizeof(url));
+        if (avformat_open_input(&fmt, url, nullptr, nullptr) < 0) {
+            return 0;
+        }
     }
     int isH264 = 0;
     if (avformat_find_stream_info(fmt, nullptr) >= 0) {
@@ -945,17 +1093,22 @@ int hp_file_is_h264(const char* path) {
             break;
         }
     }
-    avformat_close_input(&fmt);
+    if (customIo) probe.closeFormat(&fmt);
+    else avformat_close_input(&fmt);
     return isH264;
 }
 
 int hp_file_needs_high_profile(const char* path) {
     if (!path || !path[0]) return 0;
-    char url[1024];
-    formatFfmpegFileUrl(path, url, sizeof(url));
+    ProbeIoContext probe{};
     AVFormatContext* fmt = nullptr;
-    if (avformat_open_input(&fmt, url, nullptr, nullptr) < 0) {
-        return 0;
+    bool customIo = probe.openFormat(path, &fmt);
+    if (!customIo) {
+        char url[1024];
+        formatFfmpegFileUrl(path, url, sizeof(url));
+        if (avformat_open_input(&fmt, url, nullptr, nullptr) < 0) {
+            return 0;
+        }
     }
     int needsHp = 0;
     if (avformat_find_stream_info(fmt, nullptr) >= 0) {
@@ -973,7 +1126,8 @@ int hp_file_needs_high_profile(const char* path) {
             break;
         }
     }
-    avformat_close_input(&fmt);
+    if (customIo) probe.closeFormat(&fmt);
+    else avformat_close_input(&fmt);
     return needsHp;
 }
 
@@ -1020,11 +1174,26 @@ char* hp_play(struct movie_file_struct* movie,
     char fileUrl[1024];
     formatFfmpegFileUrl(movie->movie_file, fileUrl, sizeof(fileUrl));
 
+    // Use two independent 64-bit sceIo file handles (video + audio) so >2 GiB
+    // FAT32 movies (up to 4 GiB) work cleanly despite 32-bit off_t in newlib.
+    SceIoFileSource videoFileSrc;
+    SceIoFileSource audioFileSrc;
+    const bool useSceIo = videoFileSrc.open(movie->movie_file) && audioFileSrc.open(movie->movie_file);
+    if (!useSceIo) {
+        videoFileSrc.close();
+        audioFileSrc.close();
+    }
+
     PspVideoOptions opts{};
     opts.log_root = logRoot;
-    opts.path = fileUrl;
+    if (useSceIo) {
+        opts.source = videoFileSrc.ptr();
+        opts.audio_source = audioFileSrc.ptr();
+    } else {
+        opts.path = fileUrl;
+    }
     opts.start_ms = (loadedStat && stat.resume_pos > 0) ? stat.resume_pos : 0;
-    opts.buffer_frames = (getSlimFrameBufferBase() != nullptr) ? 8 : 4;
+    opts.buffer_frames = (getSlimFrameBufferBase() != nullptr) ? 8 : 2;
     opts.backend = PSP_VIDEO_BACKEND_NATIVE_ME;
     opts.cancel_button = PSP_VIDEO_CANCEL_CIRCLE;
     opts.presenter = &callbacks;

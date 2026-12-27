@@ -81,20 +81,21 @@ struct subtitle_frame_struct* subtitle_parse_subrip( FILE *f, char* charset, uns
 	
 	p->p_num_lines = 0;
 	j = 0;
-	while (j<max_subtitle_string)
+	while (j < max_subtitle_string - 1)
 		{
 		memset(line, 0, 3072);
 	    if (!fgets_f(line, 1024, f)) break;
 	    if (line[0]=='\n' || line[0]=='\r') break;
 	    p->p_num_lines++;
 	    i = 0;
-		while (i<1024)
+		while (i < 1024 && j < max_subtitle_string - 1)
 			{
 			c = line[i++];
+			if (c == '\0') break;
 			if (c=='<')
 				{
-				while (line[i]!='>') i++;
-				i++;
+				while (i < 1024 && line[i] && line[i]!='>') i++;
+				if (i < 1024 && line[i] == '>') i++;
 				}
 			else if (c=='\n' || c=='\r' || c==EOF) break;
 			else
@@ -102,9 +103,13 @@ struct subtitle_frame_struct* subtitle_parse_subrip( FILE *f, char* charset, uns
 				p->p_string[j++]=c;
 				}
 			}
-		p->p_string[j++]='\n';
+		if (j < max_subtitle_string - 1)
+			p->p_string[j++]='\n';
 		}
-	p->p_string[j-1] = '\0';
+	if (j > 0)
+		p->p_string[j-1] = '\0';
+	else
+		p->p_string[0] = '\0';
 
 	if ( miniConvHaveSubtitleConv(charset) ) {
 		char* temp_str = miniConvSubtitleConv(p->p_string, charset);

@@ -188,6 +188,34 @@ static int audio_convert(const AVFrame *frame)
                 }
             }
         }
+        if (frame->format == AV_SAMPLE_FMT_FLTP && audio.channels > 2) {
+            const float *c0 = (const float *)frame->extended_data[0] + i;
+            const float *c1 = (const float *)frame->extended_data[1] + i;
+            const float *c2 = (const float *)frame->extended_data[2] + i;
+            const float *c3 = audio.channels > 3 ? (const float *)frame->extended_data[3] + i : NULL;
+            const float *c4 = audio.channels > 4 ? (const float *)frame->extended_data[4] + i : NULL;
+            const float *c5 = audio.channels > 5 ? (const float *)frame->extended_data[5] + i : NULL;
+            for (; j < count; ++j) {
+                float fl = c0[j], fr = c1[j], l, r;
+                if (audio.channels >= 6) {
+                    /* Standard 5.1 (FL, FR, FC, LFE, BL/SL, BR/SR) -> stereo */
+                    l = (fl + 0.7071f * c2[j] + 0.5f * c4[j]) * 0.65f;
+                    r = (fr + 0.7071f * c2[j] + 0.5f * c5[j]) * 0.65f;
+                } else if (audio.channels == 5) {
+                    l = (fl + 0.7071f * c2[j] + 0.5f * c3[j]) * 0.65f;
+                    r = (fr + 0.7071f * c2[j] + 0.5f * c4[j]) * 0.65f;
+                } else if (audio.channels == 4) {
+                    l = (fl + 0.7071f * c2[j]) * 0.7f;
+                    r = (fr + 0.7071f * c3[j]) * 0.7f;
+                } else {
+                    l = (fl + 0.7071f * c2[j]) * 0.7f;
+                    r = (fr + 0.7071f * c2[j]) * 0.7f;
+                }
+                float lv = l * 32768.0f, rv = r * 32768.0f;
+                dst[j * 2 + 0] = lv >= 32767.0f ? 32767 : lv <= -32768.0f ? -32768 : (int16_t)lv;
+                dst[j * 2 + 1] = rv >= 32767.0f ? 32767 : rv <= -32768.0f ? -32768 : (int16_t)rv;
+            }
+        }
         for (; j < count; ++j) {
             for (unsigned ch = 0; ch < 2; ++ch) {
                 const unsigned source_ch = audio.channels == 1 ? 0 : ch;
@@ -559,7 +587,7 @@ static int audio_open(const char *source, const PspVideoSource *stream,
         WLOG_W(WLC_PLAYER, "AUDIO none available; running video-only clock");
         return 0;
     }
-    int ret = source_open(&audio.format, source, stream, &audio.input_io);
+    int ret = source_open_filtered(&audio.format, source, stream, &audio.input_io, 2);
     if (ret < 0) return ret;
     source_memory("audio_source");
     /* Probing sets start_time, which aligns seek and resume targets with the
@@ -572,15 +600,26 @@ static int audio_open(const char *source, const PspVideoSource *stream,
     const int adopted = audio_adopt_probe(probed);
     if (adopted < 0) return adopted;
     if (!adopted) {
-        ret = avformat_find_stream_info(audio.format, NULL);
-        if (ret < 0) return ret;
-        audio_enumerate_tracks(audio.format);
-        if (audio_track_count > 0) {
-            int sel = __atomic_load_n(&audio_selected_track, __ATOMIC_ACQUIRE);
-            if (sel < 0 || sel >= audio_track_count) sel = 0;
-            audio.stream = audio_track_streams[sel];
+        int has_audio_stream = 0;
+        for (unsigned i = 0; i < audio.format->nb_streams; ++i) {
+            if (audio.format->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
+                has_audio_stream = 1;
+                break;
+            }
+        }
+        if (audio.format->nb_streams > 0 && !has_audio_stream) {
+            audio.stream = -1;
         } else {
-            audio.stream = av_find_best_stream(audio.format, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+            ret = avformat_find_stream_info(audio.format, NULL);
+            if (ret < 0) return ret;
+            audio_enumerate_tracks(audio.format);
+            if (audio_track_count > 0) {
+                int sel = __atomic_load_n(&audio_selected_track, __ATOMIC_ACQUIRE);
+                if (sel < 0 || sel >= audio_track_count) sel = 0;
+                audio.stream = audio_track_streams[sel];
+            } else {
+                audio.stream = av_find_best_stream(audio.format, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+            }
         }
     }
     source_memory("audio_probe");
@@ -605,15 +644,38 @@ static int audio_open(const char *source, const PspVideoSource *stream,
     const AVCodec *decoder = avcodec_find_decoder(apar->codec_id);
     if (!decoder && apar->codec_id == AV_CODEC_ID_AAC)
         decoder = avcodec_find_decoder_by_name("aac");
-    if (!decoder) return AVERROR_DECODER_NOT_FOUND;
+    if (!decoder) {
+        WLOG_W(WLC_PLAYER, "AUDIO unsupported codec_id=%d; running video-only clock",
+               (int)apar->codec_id);
+        source_close(&audio.format, &audio.input_io);
+        audio.disabled = 1;
+        audio.first_pts_us = playback_start_ms * 1000 + video_origin_us;
+        audio.epoch_us = playback_now_us() + 200000;
+        pacer_startup_ready = 1;
+        return 0;
+    }
     audio.codec = avcodec_alloc_context3(decoder);
     if (!audio.codec) return AVERROR(ENOMEM);
     ret = avcodec_parameters_to_context(audio.codec, apar);
     if (ret < 0) return ret;
     audio.codec->pkt_timebase = audio.format->streams[audio.stream]->time_base;
     audio.codec->thread_count = 1;
-    ret = avcodec_open2(audio.codec, decoder, NULL);
-    if (ret < 0) return ret;
+    AVDictionary *codec_opts = NULL;
+    if (apar->ch_layout.nb_channels > 2 && decoder->id == AV_CODEC_ID_AC3)
+        av_dict_set(&codec_opts, "downmix", "stereo", 0);
+    ret = avcodec_open2(audio.codec, decoder, &codec_opts);
+    av_dict_free(&codec_opts);
+    if (ret < 0) {
+        WLOG_W(WLC_PLAYER, "AUDIO codec open failed (%d codec=%s); running video-only clock",
+               ret, decoder->name);
+        avcodec_free_context(&audio.codec);
+        source_close(&audio.format, &audio.input_io);
+        audio.disabled = 1;
+        audio.first_pts_us = playback_start_ms * 1000 + video_origin_us;
+        audio.epoch_us = playback_now_us() + 200000;
+        pacer_startup_ready = 1;
+        return 0;
+    }
     source_memory("audio_codec");
     audio.rate = audio.codec->sample_rate;
     audio.channels = audio.codec->ch_layout.nb_channels;
